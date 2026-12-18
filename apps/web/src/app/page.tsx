@@ -11,7 +11,6 @@ import { socketClient } from '@/lib/socket';
 import { sounds } from '@/lib/sounds';
 import { motion } from 'framer-motion';
 import TopicOfTheDay from '@/components/TopicOfTheDay';
-import StreakCard from '@/components/StreakCard';
 
 export default function LandingPage() {
   const router = useRouter();
@@ -145,9 +144,6 @@ export default function LandingPage() {
           </button>
         )}
       </motion.div>
-
-      {/* Daily streak + next badge (hidden until progress loads) */}
-      <StreakCard />
 
       {/* Topic of the day (opt-in matchmaking preference) */}
       <TopicOfTheDay />

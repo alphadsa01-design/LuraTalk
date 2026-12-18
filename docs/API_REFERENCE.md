@@ -94,25 +94,6 @@ Base URL: `http://localhost:8080/api/v1`
   ```
 - To opt in, send `preferences.topic` (the topic `id`) with `queue:join` / `match:next`. The server ignores any value that is not today's topic. Two opted-in users get a strong matching bonus (never a hard filter), and their `match:found` payload includes the shared `topic`.
 
-### My Streak & Badges
-- **Endpoint**: `GET /users/me/progress?tz={IANA zone}` (e.g. `tz=Asia/Kolkata`; falls back to UTC)
-- **Headers**: `Authorization: Bearer <token>`
-- Derived from finished calls lasting at least `minCallSeconds` (60) plus accepted friendships. Deleting a call from history also removes it from these stats.
-- **Response** (shortened):
-  ```json
-  {
-    "streak": { "current": 3, "best": 5, "activeToday": true, "lastDay": "2026-12-18" },
-    "totals": { "calls": 14, "minutes": 96, "longestCallSeconds": 1890, "uniquePeople": 12, "friends": 2 },
-    "badges": [
-      { "id": "first_hello", "emoji": "👋", "name": "First hello", "description": "Finish your first call",
-        "progress": 1, "target": 1, "earned": true, "earnedAt": "2026-12-14T19:02:11Z" }
-    ],
-    "minCallSeconds": 60,
-    "timeZone": "Asia/Kolkata"
-  }
-  ```
-- `streak.current` stays visible until the end of the day after the last counted call, so users can still save it.
-
 ---
 
 ## 4. Friends & Memories
