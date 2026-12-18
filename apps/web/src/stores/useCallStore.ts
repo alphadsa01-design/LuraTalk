@@ -3,6 +3,9 @@ import { useGameStore } from './useGameStore';
 
 export type CallStatus = 'idle' | 'searching' | 'matched' | 'in_call' | 'disconnected';
 
+/** State of the actual audio connection, separate from being matched. */
+export type AudioLinkState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed';
+
 export interface ChatMessage {
   id: string;
   senderId: string;
@@ -54,7 +57,9 @@ export interface CallState {
   remoteScreenStream: MediaStream | null;
 
   autoConnectNext: boolean;
+  audioLink: AudioLinkState;
 
+  setAudioLink: (state: AudioLinkState) => void;
   setAutoConnectNext: (val: boolean) => void;
   toggleAutoConnectNext: () => void;
   setMatchFound: (data: any) => void;
@@ -102,6 +107,8 @@ export const useCallStore = create<CallState>((set) => ({
   remoteScreenStream: null,
 
   autoConnectNext: true,
+  audioLink: 'idle',
+  setAudioLink: (audioLink) => set({ audioLink }),
 
   setAutoConnectNext: (val) => set({ autoConnectNext: val }),
   toggleAutoConnectNext: () => set((state) => ({ autoConnectNext: !state.autoConnectNext })),

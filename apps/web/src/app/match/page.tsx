@@ -49,6 +49,9 @@ import SafetyModal from '@/components/SafetyModal';
 import AudioSettingsModal from '@/components/AudioSettingsModal';
 import { motion, AnimatePresence } from 'framer-motion';
 
+/** Pause on the "couldn't connect" notice before moving on to someone new. */
+const AUDIO_FAIL_SKIP_MS = 3500;
+
 export default function MatchPage() {
   return (
     <Suspense
@@ -105,6 +108,7 @@ function MatchPageContent() {
     localScreenStream,
     remoteScreenStream,
     autoConnectNext,
+    audioLink,
     setAutoConnectNext,
     toggleAutoConnectNext,
     setMatchFound,
@@ -130,6 +134,12 @@ function MatchPageContent() {
   const outgoingCallIdRef = useRef<string | null>(null);
   const [screenShareToast, setScreenShareToast] = useState<string | null>(null);
   const [micPermissionDenied, setMicPermissionDenied] = useState(false);
+
+  const audioFailedRef = useRef<() => void>(() => {});
+  const audioRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (audioRetryTimerRef.current) clearTimeout(audioRetryTimerRef.current);
+  }, []);
 
   const updateFriendRequested = (val: boolean) => {
     friendRequestedRef.current = val;
@@ -328,6 +338,7 @@ function MatchPageContent() {
               console.warn('[Match] Handled WebRTC Call Error:', err);
             }
           },
+          onConnectFailed: () => audioFailedRef.current(),
         });
       }
     });
@@ -451,6 +462,43 @@ function MatchPageContent() {
       oneQuestionAnswer,
       topic: useUserStore.getState().topicOptInId || undefined,
     });
+  };
+
+  // Back into the queue without treating the failed attempt as a real call
+  // (no history entry, no "Talk again?" prompt).
+  const requeueAfterFailedAudio = () => {
+    if (audioRetryTimerRef.current) {
+      clearTimeout(audioRetryTimerRef.current);
+      audioRetryTimerRef.current = null;
+    }
+    webrtcEngine.cleanup({ keepMicrophone: true });
+    updateFriendRequested(false);
+    resetGame();
+    resetCall();
+    setStatus('searching');
+    socketClient.nextMatch(useCallStore.getState().mode || mode, {
+      nativeLanguage,
+      targetLanguages,
+      interests,
+      mood,
+      intention,
+      countryPreference,
+      oneQuestionAnswer,
+      topic: useUserStore.getState().topicOptInId || undefined,
+    });
+  };
+
+  // Audio never connected (usually a network that blocks calls). For random
+  // matches, move on to someone else after a short notice.
+  audioFailedRef.current = () => {
+    const st = useCallStore.getState();
+    if (st.status !== 'matched' || st.roomName?.startsWith('direct_') || !st.autoConnectNext) return;
+    if (audioRetryTimerRef.current) clearTimeout(audioRetryTimerRef.current);
+    audioRetryTimerRef.current = setTimeout(() => {
+      audioRetryTimerRef.current = null;
+      const now = useCallStore.getState();
+      if (now.status === 'matched' && now.audioLink === 'failed') requeueAfterFailedAudio();
+    }, AUDIO_FAIL_SKIP_MS);
   };
 
   const handleNextMatch = () => {
@@ -685,11 +733,24 @@ function MatchPageContent() {
           <span className="h-3.5 w-px bg-white/10" />
 
           {status === 'matched' ? (
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <div className="flex items-center gap-2" aria-live="polite">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  audioLink === 'connected' || audioLink === 'idle'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : audioLink === 'failed'
+                      ? 'bg-rose-400'
+                      : 'bg-amber-400 animate-pulse'
+                }`}
+              />
               <span className="text-xs font-mono font-bold text-white tracking-wider">
                 {formatDuration(callDuration)}
               </span>
+              {(audioLink === 'connecting' || audioLink === 'reconnecting') && (
+                <span className="text-xs font-medium text-amber-300">
+                  {audioLink === 'connecting' ? 'Connecting audio…' : 'Reconnecting…'}
+                </span>
+              )}
             </div>
           ) : (
             <div className="flex items-center gap-2">
@@ -728,6 +789,40 @@ function MatchPageContent() {
           </button>
         </div>
       </div>
+
+      {/* Audio could not connect: explain it and offer a way out */}
+      {status === 'matched' && audioLink === 'failed' && !micPermissionDenied && (
+        <div
+          role="alert"
+          className="mb-4 sm:mb-6 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/40 text-left flex flex-col sm:flex-row sm:items-center gap-3"
+        >
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-bold text-white">Couldn&rsquo;t connect your voices</p>
+            <p className="text-xs text-neutral-300 mt-0.5 leading-snug">
+              {useCallStore.getState().roomName?.startsWith('direct_')
+                ? 'One of your networks is blocking the call. Try switching between Wi-Fi and mobile data, then call again.'
+                : autoConnectNext
+                  ? 'One of your networks is blocking the call. Finding you someone new…'
+                  : 'One of your networks is blocking the call. Try someone else, or switch between Wi-Fi and mobile data.'}
+            </p>
+          </div>
+          {useCallStore.getState().roomName?.startsWith('direct_') ? (
+            <button
+              onClick={handleLeaveCall}
+              className="shrink-0 min-h-[44px] px-4 rounded-xl bg-white text-black text-sm font-bold hover:bg-neutral-200 transition-colors"
+            >
+              End call
+            </button>
+          ) : (
+            <button
+              onClick={requeueAfterFailedAudio}
+              className="shrink-0 min-h-[44px] px-4 rounded-xl bg-white text-black text-sm font-bold hover:bg-neutral-200 transition-colors"
+            >
+              Find someone new
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Center Stage */}
       <div className="my-auto w-full">

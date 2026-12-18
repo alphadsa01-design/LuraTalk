@@ -24,3 +24,9 @@ services:
         value: "https://luratalk.vercel.app,http://localhost:3000"
       - key: STUN_SERVER_URL
         value: "stun:stun.l.google.com:19302"
+      # Optional TURN relay so calls connect on mobile data / strict Wi-Fi.
+      # Leave empty to run without one (see docs/API_REFERENCE.md, "Call connection").
+      - key: CLOUDFLARE_TURN_KEY_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false

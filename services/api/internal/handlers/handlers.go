@@ -19,6 +19,7 @@ import (
 	"airtak/services/api/internal/models"
 	"airtak/services/api/internal/moderation"
 	"airtak/services/api/internal/realtime"
+	"airtak/services/api/internal/rtc"
 	"airtak/services/api/internal/telemetry"
 	"airtak/services/api/internal/topics"
 
@@ -34,6 +35,7 @@ type Handler struct {
 	MatchEngine *matchmaking.MatchmakingEngine
 	LiveKitGen  *livekit.TokenGenerator
 	ModService  *moderation.ModerationService
+	ICE         *rtc.Provider
 }
 
 func NewHandler(
@@ -49,6 +51,7 @@ func NewHandler(
 		MatchEngine: matchEngine,
 		LiveKitGen:  livekitGen,
 		ModService:  modService,
+		ICE:         rtc.NewProvider(rtc.FromEnv(cfg.STUNServerURL)),
 	}
 }
 
