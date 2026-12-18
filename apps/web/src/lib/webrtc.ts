@@ -3,6 +3,73 @@
 import { socketClient } from '@/lib/socket';
 import { useCallStore } from '@/stores/useCallStore';
 import { Room, RoomEvent, RemoteTrack, Track, RemoteParticipant, LocalAudioTrack } from 'livekit-client';
+import { API_BASE } from '@/lib/api';
+import { useUserStore } from '@/stores/useUserStore';
+
+/** How long a call may take to connect its audio before we give up on it. */
+const CONNECT_TIMEOUT_MS = 15000;
+/** How long a dropped connection may try to recover before we give up. */
+const RECONNECT_TIMEOUT_MS = 12000;
+const MAX_ICE_RESTARTS = 2;
+
+const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:global.stun.twilio.com:3478' },
+];
+
+let iceCache: { servers: RTCIceServer[]; expiresAt: number } | null = null;
+
+/**
+ * STUN/TURN servers for the next call. The API adds a TURN relay (with
+ * short-lived credentials) when one is configured; that relay is what lets
+ * people on mobile data or strict Wi-Fi hear each other.
+ */
+export async function getIceServers(): Promise<RTCIceServer[]> {
+  if (iceCache && Date.now() < iceCache.expiresAt) return iceCache.servers;
+
+  let servers: RTCIceServer[] = [...FALLBACK_ICE_SERVERS];
+  const token = useUserStore.getState().token;
+  if (token && typeof fetch !== 'undefined') {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/rtc/ice-servers`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
+          servers = data.iceServers;
+          const ttlMs = Math.max(60, Number(data.ttl) || 3600) * 1000;
+          // Refresh well before the relay credentials expire
+          iceCache = { servers, expiresAt: Date.now() + ttlMs / 2 };
+        }
+      }
+    } catch {
+      // Network hiccup: use the public STUN servers for this call
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Optional build-time relay (kept for existing deployments)
+  const turnUrl = process.env.NEXT_PUBLIC_TURN_URL;
+  if (turnUrl && !servers.some((s) => JSON.stringify(s.urls).includes('turn'))) {
+    const turnUser = process.env.NEXT_PUBLIC_TURN_USERNAME;
+    const turnPass = process.env.NEXT_PUBLIC_TURN_CREDENTIAL;
+    servers = [
+      ...servers,
+      {
+        urls: turnUrl.split(',').map((u) => u.trim()),
+        ...(turnUser && turnPass ? { username: turnUser, credential: turnPass } : {}),
+      },
+    ];
+  }
+  return servers;
+}
 
 export interface WebRTCVoiceOptions {
   isInitiator?: boolean;
@@ -13,6 +80,8 @@ export interface WebRTCVoiceOptions {
   onPeerSpeakingChange?: (isPeerSpeaking: boolean) => void;
   onDisconnected?: () => void;
   onError?: (err: Error) => void;
+  /** Audio could not be connected (or reconnected) in time. */
+  onConnectFailed?: () => void;
 }
 
 class LuraWebRTCEngine {
@@ -52,6 +121,13 @@ class LuraWebRTCEngine {
   // Mobile Background Keep-Alive & Wake Lock State
   private silentAudio: HTMLAudioElement | null = null;
   private wakeLock: any = null;
+
+  // Connection supervision
+  private callGeneration = 0;
+  private isInitiator = false;
+  private iceRestarts = 0;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private onConnectFailed?: () => void;
 
   private onSpeakingChange?: (isSpeaking: boolean) => void;
   private onPeerSpeakingChange?: (isPeerSpeaking: boolean) => void;
@@ -197,9 +273,15 @@ class LuraWebRTCEngine {
   public async startCall(options: WebRTCVoiceOptions) {
     // Keep a pre-warmed microphone stream (warmupMicrophone) for the new call
     this.cleanup({ keepMicrophone: true });
+    const generation = ++this.callGeneration;
     this.isCalling = true;
     this.iceCandidatesQueue = [];
     this.pendingOffer = null;
+    this.isInitiator = !!options.isInitiator;
+    this.iceRestarts = 0;
+    this.onConnectFailed = options.onConnectFailed;
+    useCallStore.getState().setAudioLink('connecting');
+    this.armConnectTimer(CONNECT_TIMEOUT_MS);
 
     this.onSpeakingChange = options.onSpeakingChange;
     this.onPeerSpeakingChange = options.onPeerSpeakingChange;
@@ -242,8 +324,10 @@ class LuraWebRTCEngine {
     if (isLiveKitAvailable) {
       try {
         const success = await this.connectLiveKitSFU(options);
+        if (generation !== this.callGeneration) return;
         if (success) {
           this.isUsingLiveKit = true;
+          this.markConnected();
           return;
         }
       } catch (err) {
@@ -258,8 +342,9 @@ class LuraWebRTCEngine {
       this.isUsingLiveKit = false;
     }
 
-    // Strategy 2: Enterprise P2P WebRTC with Google STUN (sub-50ms connection)
-    await this.connectP2PWebRTC(options);
+    if (generation !== this.callGeneration) return;
+    // Strategy 2: direct P2P WebRTC (through a TURN relay when the network needs one)
+    await this.connectP2PWebRTC(options, generation);
   }
 
   private async connectLiveKitSFU(options: WebRTCVoiceOptions): Promise<boolean> {
@@ -340,13 +425,15 @@ class LuraWebRTCEngine {
     return true;
   }
 
-  private async connectP2PWebRTC(options: WebRTCVoiceOptions) {
+  private async connectP2PWebRTC(options: WebRTCVoiceOptions, generation: number) {
     this.isUsingLiveKit = false;
     this.ensureRemoteAudioElement();
 
     this.unsubSignal = socketClient.on('webrtc:signal', async (payload: any) => {
       await this.handleIncomingSignal(payload, !!options.isInitiator);
     });
+
+    const iceServersPromise = getIceServers();
 
     try {
       if (!this.localStream || !this.localStream.active) {
@@ -362,23 +449,9 @@ class LuraWebRTCEngine {
         });
       }
 
-      // Multi-Region High-Availability STUN Cluster + Dynamic TURN Support
-      const iceServers: RTCIceServer[] = [
-        { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302', 'stun:stun3.l.google.com:19302', 'stun:stun4.l.google.com:19302'] },
-        { urls: 'stun:global.stun.twilio.com:3478' },
-        { urls: 'stun:stun.cloudflare.com:3478' },
-        { urls: 'stun:stun.nextcloud.com:443' },
-      ];
-
-      const turnUrl = process.env.NEXT_PUBLIC_TURN_URL;
-      const turnUser = process.env.NEXT_PUBLIC_TURN_USERNAME;
-      const turnPass = process.env.NEXT_PUBLIC_TURN_CREDENTIAL;
-      if (turnUrl) {
-        iceServers.push({
-          urls: turnUrl.split(',').map((u) => u.trim()),
-          ...(turnUser && turnPass ? { username: turnUser, credential: turnPass } : {}),
-        });
-      }
+      const iceServers = await iceServersPromise;
+      // The user skipped or hung up while we were getting the mic / servers
+      if (generation !== this.callGeneration || !this.isCalling) return;
 
       this.pc = new RTCPeerConnection({
         iceServers,
@@ -465,20 +538,35 @@ class LuraWebRTCEngine {
         }
       };
 
-      this.pc.oniceconnectionstatechange = () => {
-        const state = this.pc?.iceConnectionState;
-        if (state === 'failed') {
-          this.pc?.restartIce();
-        } else if (state === 'connected' || state === 'completed') {
+      const pc = this.pc;
+      pc.oniceconnectionstatechange = () => {
+        if (this.pc !== pc) return;
+        const state = pc.iceConnectionState;
+        if (state === 'connected' || state === 'completed') {
+          this.markConnected();
           this.resumeAudio();
+        } else if (state === 'failed') {
+          this.recoverConnection();
         } else if (state === 'disconnected') {
+          // Often a brief network switch (Wi-Fi to mobile); give it a moment
+          if (useCallStore.getState().audioLink === 'connected') {
+            useCallStore.getState().setAudioLink('reconnecting');
+            this.armConnectTimer(RECONNECT_TIMEOUT_MS);
+          }
+          setTimeout(() => {
+            if (this.pc === pc && pc.iceConnectionState === 'disconnected') this.recoverConnection();
+          }, 3000);
           options.onDisconnected?.();
         }
       };
 
-      this.pc.onconnectionstatechange = () => {
-        const state = this.pc?.connectionState;
-        if (state === 'disconnected' || state === 'failed') {
+      pc.onconnectionstatechange = () => {
+        if (this.pc !== pc) return;
+        const state = pc.connectionState;
+        if (state === 'connected') {
+          this.markConnected();
+        } else if (state === 'failed') {
+          this.recoverConnection();
           options.onDisconnected?.();
         }
       };
@@ -507,6 +595,14 @@ class LuraWebRTCEngine {
       this.setupLocalAudioAnalysis(this.localStream);
       this.startAudioEnergyLoop();
     } catch (err: any) {
+      // No connection attempt is running any more: stop the timer and report it
+      if (generation === this.callGeneration) {
+        if (this.connectTimer) {
+          clearTimeout(this.connectTimer);
+          this.connectTimer = null;
+        }
+        useCallStore.getState().setAudioLink('failed');
+      }
       if (err?.name === 'NotAllowedError') {
         console.warn('[WebRTC] Microphone permission denied by user in browser');
       } else {
@@ -642,6 +738,12 @@ class LuraWebRTCEngine {
         }
       }
       useCallStore.getState().setRemoteScreenSharing(true, vStream);
+      return;
+    }
+
+    if (payload.type === 'restart-request') {
+      // The other side lost the connection; only the offerer may restart ICE
+      if (this.isInitiator) this.restartIceAsOfferer();
       return;
     }
 
@@ -1064,10 +1166,8 @@ class LuraWebRTCEngine {
         }
       });
     }
-    if (this.pc && (this.pc.iceConnectionState === 'disconnected' || this.pc.iceConnectionState === 'failed')) {
-      try {
-        this.pc.restartIce();
-      } catch {}
+    if (this.pc && this.pc.iceConnectionState === 'failed') {
+      this.recoverConnection();
     }
   }
 
@@ -1130,7 +1230,71 @@ class LuraWebRTCEngine {
     }
   }
 
+  private armConnectTimer(ms: number) {
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    const generation = this.callGeneration;
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (generation !== this.callGeneration || !this.isCalling) return;
+      if (useCallStore.getState().audioLink === 'connected') return;
+      console.warn('[WebRTC] Audio could not connect in time');
+      useCallStore.getState().setAudioLink('failed');
+      this.onConnectFailed?.();
+    }, ms);
+  }
+
+  private markConnected() {
+    if (this.connectTimer) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+    this.iceRestarts = 0;
+    if (useCallStore.getState().audioLink !== 'connected') {
+      useCallStore.getState().setAudioLink('connected');
+    }
+  }
+
+  /** Try to repair a failed connection with an ICE restart (a fresh offer). */
+  private recoverConnection() {
+    if (!this.pc || !this.isCalling || useCallStore.getState().audioLink === 'failed') return;
+    if (this.iceRestarts >= MAX_ICE_RESTARTS) return; // the connect timer reports the failure
+    this.iceRestarts++;
+    if (useCallStore.getState().audioLink === 'connected') {
+      useCallStore.getState().setAudioLink('reconnecting');
+      this.armConnectTimer(RECONNECT_TIMEOUT_MS);
+    }
+    if (this.isInitiator) {
+      this.restartIceAsOfferer();
+    } else {
+      // restartIce() alone sends nothing; ask the offerer to renegotiate
+      socketClient.send('webrtc:signal', { type: 'restart-request' });
+    }
+  }
+
+  private async restartIceAsOfferer() {
+    const pc = this.pc;
+    if (!pc || pc.signalingState !== 'stable') return;
+    try {
+      const offer = await pc.createOffer({ iceRestart: true });
+      if (offer.sdp) offer.sdp = this.optimizeOpusSdp(offer.sdp);
+      if (this.pc !== pc) return;
+      await pc.setLocalDescription(offer);
+      socketClient.send('webrtc:signal', { type: 'offer', offer });
+    } catch (err) {
+      console.warn('[WebRTC] ICE restart failed', err);
+    }
+  }
+
   public cleanup(opts: { keepMicrophone?: boolean } = {}) {
+    this.callGeneration++;
+    if (this.connectTimer) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+    this.onConnectFailed = undefined;
+    if (useCallStore.getState().audioLink !== 'idle') {
+      useCallStore.getState().setAudioLink('idle');
+    }
     this.isCalling = false;
     this.isRemoteScreenSharingActive = false;
     this.releaseWakeLock();

@@ -135,6 +135,7 @@ func main() {
 
 			protected.Post("/auth/upgrade", h.UpgradeAccount)
 			protected.Get("/users/me", h.GetMe)
+			protected.Get("/rtc/ice-servers", h.GetICEServers)
 			protected.Put("/users/me/preferences", h.UpdatePreferences)
 
 			protected.Post("/rooms", h.CreateRoom)
