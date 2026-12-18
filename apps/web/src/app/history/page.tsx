@@ -22,6 +22,8 @@ import {
   saveLocalFriend,
 } from '@/lib/storage';
 import { motion, AnimatePresence } from 'framer-motion';
+import BadgesPanel from '@/components/BadgesPanel';
+import { useProgressStore } from '@/stores/useProgressStore';
 
 interface HistoryItem {
   id: string;
@@ -86,6 +88,7 @@ export default function HistoryPage() {
           const merged = Array.from(mergedMap.values());
           setHistory(merged as any);
           merged.forEach((m) => saveLocalCallHistoryItem(m));
+          useProgressStore.getState().refresh(activeToken);
         } catch (err) {
           console.warn('Using offline cached call history', err);
         } finally {
@@ -101,7 +104,10 @@ export default function HistoryPage() {
     setHistory((prev) => prev.filter((item) => item.id !== id && item.conversationId !== id));
     showToast('Call removed from history');
     if (token) {
-      deleteCallHistory(token, id).catch(() => {});
+      const t = token;
+      deleteCallHistory(t, id)
+        .then(() => useProgressStore.getState().refresh(t))
+        .catch(() => {});
     }
   };
 
@@ -231,6 +237,8 @@ export default function HistoryPage() {
           <span>New Voice Match</span>
         </Link>
       </div>
+
+      <BadgesPanel />
 
       {/* Filter Tabs */}
       <div className="flex items-center gap-2 mb-6 border-b border-white/10 pb-4 overflow-x-auto">

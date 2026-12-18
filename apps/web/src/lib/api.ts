@@ -345,3 +345,41 @@ export async function fetchLiveOnlineStats(): Promise<{ onlineCount: number; act
     return { onlineCount: 1, activeRooms: 0, queueDepth: 0 };
   }
 }
+
+export interface ProgressBadge {
+  id: string;
+  emoji: string;
+  name: string;
+  description: string;
+  progress: number;
+  target: number;
+  earned: boolean;
+  earnedAt?: string;
+}
+
+export interface UserProgress {
+  streak: { current: number; best: number; activeToday: boolean; lastDay?: string };
+  totals: { calls: number; minutes: number; longestCallSeconds: number; uniquePeople: number; friends: number };
+  badges: ProgressBadge[];
+  minCallSeconds: number;
+  timeZone: string;
+}
+
+export async function fetchMyProgress(token: string): Promise<UserProgress | null> {
+  try {
+    let tz = '';
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch {}
+    const qs = tz ? `?tz=${encodeURIComponent(tz)}` : '';
+    const res = await fetch(`${API_BASE}/api/v1/users/me/progress${qs}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && data.streak && Array.isArray(data.badges) ? (data as UserProgress) : null;
+  } catch {
+    return null;
+  }
+}

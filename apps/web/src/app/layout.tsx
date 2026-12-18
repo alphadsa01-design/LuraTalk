@@ -5,6 +5,7 @@ import Navbar from '@/components/Navbar';
 import FloatingCallOverlay from '@/components/FloatingCallOverlay';
 import IncomingCallOverlay from '@/components/IncomingCallOverlay';
 import RematchPrompt from '@/components/RematchPrompt';
+import ProgressCelebration from '@/components/ProgressCelebration';
 
 const inter = Inter({
   subsets: ['latin'],
@@ -135,6 +136,7 @@ export default function RootLayout({
         <FloatingCallOverlay />
         <IncomingCallOverlay />
         <RematchPrompt />
+        <ProgressCelebration />
       </body>
     </html>
   );
