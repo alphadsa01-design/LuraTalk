@@ -13,7 +13,7 @@ import {
   Radio,
   Check,
 } from 'lucide-react';
-import { useUserStore, getDicebearAvatarUrl, AVATAR_PRESETS } from '@/stores/useUserStore';
+import { useUserStore, getAvatarUrl, AVATAR_PRESETS } from '@/stores/useUserStore';
 import { fetchCallHistory, deleteCallHistory, addFriend, getOrCreateAnonymousSession } from '@/lib/api';
 import {
   getLocalCallHistory,
@@ -97,12 +97,17 @@ export default function HistoryPage() {
   }, [token, setAuth]);
 
   const handleDelete = async (id: string) => {
+    if (token && !id.startsWith('call_')) {
+      try {
+        await deleteCallHistory(token, id);
+      } catch {
+        showToast('Could not remove the call. Please try again.');
+        return;
+      }
+    }
     deleteLocalCallHistoryItem(id);
     setHistory((prev) => prev.filter((item) => item.id !== id && item.conversationId !== id));
     showToast('Call removed from history');
-    if (token) {
-      deleteCallHistory(token, id).catch(() => {});
-    }
   };
 
   const handleAddFriend = async (partnerId: string) => {
@@ -321,7 +326,7 @@ export default function HistoryPage() {
                   <div className="relative">
                     <div className="w-12 h-12 rounded-full bg-gradient-to-tr from-primary/30 to-secondary/30 border border-white/15 flex items-center justify-center text-xl overflow-hidden shadow-md">
                       <img
-                        src={getDicebearAvatarUrl(item.partner?.avatarSeed || item.partner?.username || 'user')}
+                        src={getAvatarUrl(item.partner?.avatarSeed || item.partner?.username || 'user')}
                         alt="Avatar"
                         className="w-full h-full object-cover"
                         onError={(e) => {

@@ -30,7 +30,10 @@ import (
 )
 
 func main() {
-	cfg := config.LoadConfig()
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	log.Println("==========================================================")
 	log.Printf("Starting AuraVoice Production API on port %s (%s)", cfg.Port, cfg.Environment)
@@ -41,7 +44,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("Fatal: Database initialization failed: %v", err)
 	}
-	_ = db
 
 	// Initialize Modules
 	aiEngine := ai.NewAssistantEngine()
@@ -53,7 +55,7 @@ func main() {
 	var hub *realtime.Hub
 
 	// Initialize Matchmaking Engine with callback connecting to WebSocket Hub
-	matchEngine := matchmaking.NewEngine(cfg.RedisURL, func(pair *matchmaking.MatchedPair) {
+	matchEngine := matchmaking.NewEngine(func(pair *matchmaking.MatchedPair) {
 		if hub != nil {
 			hub.HandleMatchFound(pair)
 		}
@@ -62,13 +64,15 @@ func main() {
 
 	// Hydrate persistent database blocks into memory on server boot
 	var initialBlocks []models.Block
-	if err := database.DB.Find(&initialBlocks).Error; err == nil {
-		matchEngine.HydrateBlocks(initialBlocks)
+	if err := db.Find(&initialBlocks).Error; err != nil {
+		log.Fatalf("Could not load persistent blocks: %v", err)
 	}
+	matchEngine.HydrateBlocks(initialBlocks)
 
 	// Initialize WebSocket Hub
 	hub = realtime.NewHub(cfg, matchEngine, livekitGen, aiEngine, gameManager, trustEngine, modService)
 	go hub.Run()
+	defer hub.Stop()
 
 	// HTTP Handlers
 	h := handlers.NewHandler(cfg, hub, matchEngine, livekitGen, modService)
@@ -79,12 +83,11 @@ func main() {
 
 	// Middlewares
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(30 * time.Second))
 
-	// CORS Allowlist Defense (Dynamic match for all Vercel domains, localhost, & custom origins)
+	// CORS uses only explicitly configured origins.
 	corsOpts := cors.Options{
 		AllowOriginFunc: func(r *http.Request, origin string) bool {
 			return cfg.IsOriginAllowed(origin)
@@ -102,7 +105,7 @@ func main() {
 	// OWASP Security Defense & DoS Protections
 	r.Use(apimw.SecurityHeaders)
 	r.Use(apimw.RequestSizeLimiter(3 * 1024 * 1024)) // 3MB Max Request Body
-	ipLimiter := apimw.NewIPRateLimiter(120, time.Minute)
+	ipLimiter := apimw.NewIPRateLimiter(cfg.RateLimitPerMin, time.Minute, cfg.TrustedProxyCIDRs)
 	r.Use(ipLimiter.Middleware)
 
 	// Root API Info & Status
@@ -114,6 +117,11 @@ func main() {
 	// Health Check
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		sqlDB, err := db.DB()
+		if err != nil || sqlDB.PingContext(r.Context()) != nil {
+			http.Error(w, `{"status":"unavailable"}`, http.StatusServiceUnavailable)
+			return
+		}
 		fmt.Fprintf(w, `{"status":"healthy","service":"luratalk-api","timestamp":%d}`, time.Now().UnixMilli())
 	})
 
@@ -181,31 +189,6 @@ func main() {
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
-
-	// Render Self-Ping Keep-Alive Worker (prevents free instance from sleeping)
-	go func() {
-		targetURL := os.Getenv("RENDER_EXTERNAL_URL")
-		if targetURL == "" {
-			targetURL = os.Getenv("KEEP_ALIVE_URL")
-		}
-		if targetURL != "" {
-			healthEndpoint := fmt.Sprintf("%s/health", targetURL)
-			log.Printf("[KeepAlive] Auto self-ping worker activated for %s (pings every 10m)", healthEndpoint)
-			ticker := time.NewTicker(10 * time.Minute)
-			defer ticker.Stop()
-			client := &http.Client{Timeout: 10 * time.Second}
-
-			for range ticker.C {
-				resp, err := client.Get(healthEndpoint)
-				if err != nil {
-					log.Printf("[KeepAlive] Warning: Self-ping failed: %v", err)
-				} else {
-					resp.Body.Close()
-					log.Printf("[KeepAlive] Self-ping successful (status: %d)", resp.StatusCode)
-				}
-			}
-		}
-	}()
 
 	go func() {
 		log.Printf("AuraVoice API listening at http://localhost:%s", cfg.Port)

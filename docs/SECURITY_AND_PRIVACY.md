@@ -1,25 +1,11 @@
-# AuraVoice Security & Privacy Architecture
+# AirTalk Security and Privacy
 
-Safety and privacy are foundational pillars of AuraVoice.
+Anonymous sign-in creates an account ID and signed session token without requiring an email address or phone number. Production must provide its own session and administrator keys.
 
----
+The signaling server sees chat text so it can apply moderation and optional phrase translation. The base deployment does not record audio or create voice transcripts. PostgreSQL stores account data, friendship state, moderation records, and call history. A participant can hide their own history entry. Uploaded media lives on the local upload volume and is served to anyone who has its URL.
 
-## 1. Zero-Knowledge Identity Guarantees
-- **No Mandatory Personal Identifiers**: Users can start voice and text conversations anonymously without email or phone number.
-- **Short-Lived Ephemeral Sessions**: Anonymous tokens are cryptographically signed with HMAC-SHA256 and expire automatically.
-- **Anonymous ID Masking**: Internal UUIDs and database identifiers are shielded. Opponents interact solely through ephemeral room names and generated pseudonyms.
-- **Zero Audio Storage**: No audio recordings or voice transcripts are stored on disk. Media is routed strictly via LiveKit WebRTC SFU in real time.
+Mystery calls use room-scoped aliases for signaling, chat, games, and media identities. A user chooses when to share interests and when to disclose their account profile. An unrevealed partner’s account profile does not appear in the other participant’s server history.
 
----
+Blocking persists the relationship and prevents future direct or random matches between the accounts. Server-verified invitations bind call responses to their participants. Moderation bans disable new authenticated requests and close the active WebSocket. The deployment uses a separate admin key for moderation routes.
 
-## 2. Abuse Prevention & Spam Defense
-- **Token Bucket Rate Limiting**: Max 20 messages per minute per active session.
-- **Phishing & Suspicious Link Stripping**: Automated regex and domain masking cleans potential malicious URLs before broadcast.
-- **Private Trust Scoring**: Trust scores (0–100) are updated privately based on conversation length, report logs, and skip frequency. Abusive accounts (<20 score) are suspended automatically.
-- **Instant Disconnect & One-Tap Block**: Blocking permanently isolates both users from ever pairing again across queues and lounges.
-
----
-
-## 3. Administrator Role-Based Access Control (RBAC)
-- Admin operations (`/api/v1/admin/*`) require dedicated master secret authentication (`X-Admin-Key`).
-- Full audit logs and report review queue allow moderation teams to investigate and action bad actors without violating user privacy.
+The public deployment uses HTTPS and WSS at the proxy. The Go API accepts browser requests only from configured origins. It trusts forwarded IP information only from configured proxy CIDRs.

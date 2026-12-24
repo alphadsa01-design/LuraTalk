@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func createTestHub() *Hub {
 		CORSAllowedOrigins: "*",
 	}
 
-	matchEngine := matchmaking.NewEngine("", nil)
+	matchEngine := matchmaking.NewEngine(nil)
 	livekitGen := livekit.NewTokenGenerator(cfg)
 	aiEngine := ai.NewAssistantEngine()
 	gameManager := games.NewGameManager()
@@ -52,50 +53,58 @@ func TestClientChannelCloseSafety(t *testing.T) {
 }
 
 func TestDirectCallInviteValidation(t *testing.T) {
-	hub := createTestHub()
-
-	callerID := "caller-uuid-1111"
-	calleeID := "callee-uuid-2222"
-	imposterID := "imposter-uuid-9999"
-	callID := "call-test-invite-id-xyz"
-	roomName := "direct_room_12345"
-
-	// Register a valid pending invite
-	hub.mu.Lock()
-	hub.PendingInvites[callID] = &DirectCallInvite{
-		CallID:    callID,
-		CallerID:  callerID,
-		CalleeID:  calleeID,
-		RoomName:  roomName,
-		ExpiresAt: time.Now().Add(45 * time.Second),
+	h := createTestHub()
+	defer h.MatchEngine.Stop()
+	caller := &Client{UserID: "caller", Send: make(chan []byte, 2)}
+	callee := &Client{UserID: "callee", Send: make(chan []byte, 2)}
+	other := &Client{UserID: "other", Send: make(chan []byte, 2)}
+	for _, candidate := range []*Client{caller, callee, other} {
+		h.Clients[candidate.UserID] = candidate
 	}
-	hub.mu.Unlock()
-
-	// 1. Forged caller ID attempt (imposter claiming to be caller)
-	hub.mu.RLock()
-	invite, exists := hub.PendingInvites[callID]
-	hub.mu.RUnlock()
-
-	if !exists {
-		t.Fatalf("Expected invite to exist in pending invites")
+	h.PendingInvites["invite"] = &DirectCallInvite{
+		CallID: "invite", CallerID: caller.UserID, CalleeID: callee.UserID,
+		ExpiresAt: time.Now().Add(time.Minute),
 	}
 
-	if invite.CallerID != callerID {
-		t.Errorf("Expected callerID to be %s, got %s", callerID, invite.CallerID)
+	event := WSMessage{Type: "direct:call_reject", Payload: json.RawMessage(`{"callId":"invite"}`)}
+	h.HandleClientMessage(other, event)
+	if h.PendingInvites["invite"] == nil || len(caller.Send) != 0 {
+		t.Fatal("unrelated client changed the invitation")
 	}
-
-	// Validate reject on forged caller
-	isForged := (imposterID != invite.CallerID)
-	if !isForged {
-		t.Errorf("Expected imposter to be detected as forged caller")
+	h.HandleClientMessage(callee, event)
+	if h.PendingInvites["invite"] != nil || len(caller.Send) != 1 {
+		t.Fatal("callee could not decline")
 	}
+}
 
-	// 2. Non-existent / expired call ID
-	hub.mu.RLock()
-	_, nonExistentExists := hub.PendingInvites["fake-call-id-999"]
-	hub.mu.RUnlock()
+func TestMissingSignalIsIgnored(t *testing.T) {
+	h := createTestHub()
+	defer h.MatchEngine.Stop()
+	one := &Client{UserID: "one", ActiveRoom: "room", Send: make(chan []byte, 1)}
+	two := &Client{UserID: "two", ActiveRoom: "room", Send: make(chan []byte, 1)}
+	h.Clients[one.UserID] = one
+	h.Rooms["room"] = map[string]*Client{one.UserID: one, two.UserID: two}
+	h.HandleClientMessage(one, WSMessage{Type: "webrtc:signal", Payload: nil})
+	h.HandleClientMessage(one, WSMessage{Type: "webrtc:signal", Payload: json.RawMessage("null")})
+	if len(two.Send) != 0 {
+		t.Fatal("empty signal was forwarded")
+	}
+}
 
-	if nonExistentExists {
-		t.Errorf("Expected fake call ID to not exist in pending invites")
+func TestMysteryProfileRevealsOnlyTheCurrentStage(t *testing.T) {
+	user := &Client{UserID: "account", publicID: "room-alias", MysteryLevel: 1,
+		profile: matchProfile{Username: "Name", AvatarID: "avatar", CountryCode: "US", SharedInterests: []string{"reading"}},
+	}
+	view := user.publicProfile()
+	if view.ID != "room-alias" || view.AccountID != "" || view.Username != "Stranger" || len(view.SharedInterests) != 0 {
+		t.Fatalf("initial profile disclosed account details: %+v", view)
+	}
+	user.MysteryLevel = 2
+	if view = user.publicProfile(); len(view.SharedInterests) != 1 || view.AccountID != "" || view.AvatarID != "" {
+		t.Fatalf("interest stage returned the wrong profile: %+v", view)
+	}
+	user.MysteryLevel = 3
+	if view = user.publicProfile(); view.AccountID != "account" || view.ID != "room-alias" {
+		t.Fatalf("full profile failed to reveal the account: %+v", view)
 	}
 }

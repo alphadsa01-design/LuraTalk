@@ -138,44 +138,46 @@ type Block struct {
 }
 
 type Report struct {
-	ID             uuid.UUID `gorm:"type:uuid;primary_key;" json:"id"`
-	ReporterID     uuid.UUID `gorm:"type:uuid;index" json:"reporterId"`
-	ReportedID     uuid.UUID `gorm:"type:uuid;index;not null" json:"reportedId"`
-	ReportedUser   *User     `gorm:"foreignKey:ReportedID" json:"reportedUser,omitempty"`
+	ID             uuid.UUID  `gorm:"type:uuid;primary_key;" json:"id"`
+	ReporterID     uuid.UUID  `gorm:"type:uuid;index" json:"reporterId"`
+	ReportedID     uuid.UUID  `gorm:"type:uuid;index;not null" json:"reportedId"`
+	ReportedUser   *User      `gorm:"foreignKey:ReportedID" json:"reportedUser,omitempty"`
 	ConversationID *uuid.UUID `gorm:"type:uuid" json:"conversationId,omitempty"`
-	Reason         string    `gorm:"size:100;not null" json:"reason"`
-	Description    string    `gorm:"type:text" json:"description"`
-	Status         string    `gorm:"size:20;default:'open'" json:"status"` // open, reviewed, actioned, dismissed
-	CreatedAt      time.Time `json:"createdAt"`
+	Reason         string     `gorm:"size:100;not null" json:"reason"`
+	Description    string     `gorm:"type:text" json:"description"`
+	Status         string     `gorm:"size:20;default:'open'" json:"status"` // open, reviewed, actioned, dismissed
+	CreatedAt      time.Time  `json:"createdAt"`
 }
 
 type Conversation struct {
-	ID              uuid.UUID   `gorm:"type:uuid;primary_key;" json:"id"`
-	RoomName        string      `gorm:"size:100;uniqueIndex;not null" json:"roomName"`
-	Type            string      `gorm:"size:30;default:'random_voice'" json:"type"`
-	DurationSeconds int         `gorm:"default:0" json:"durationSeconds"`
-	Messages        []Message   `gorm:"foreignKey:ConversationID" json:"messages,omitempty"`
-	CreatedAt       time.Time   `json:"createdAt"`
-	EndedAt         *time.Time  `json:"endedAt,omitempty"`
+	ID              uuid.UUID  `gorm:"type:uuid;primary_key;" json:"id"`
+	RoomName        string     `gorm:"size:100;uniqueIndex;not null" json:"roomName"`
+	Type            string     `gorm:"size:30;default:'random_voice'" json:"type"`
+	DurationSeconds int        `gorm:"default:0" json:"durationSeconds"`
+	Messages        []Message  `gorm:"foreignKey:ConversationID" json:"messages,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	EndedAt         *time.Time `json:"endedAt,omitempty"`
 }
 
 type ConversationParticipant struct {
-	ID             uuid.UUID `gorm:"type:uuid;primary_key;" json:"id"`
-	ConversationID uuid.UUID `gorm:"type:uuid;index;not null" json:"conversationId"`
-	UserID         uuid.UUID `gorm:"type:uuid;index;not null" json:"userId"`
-	JoinedAt       time.Time `json:"joinedAt"`
-	LeftAt         *time.Time `json:"leftAt,omitempty"`
+	ID                uuid.UUID  `gorm:"type:uuid;primary_key;" json:"id"`
+	ConversationID    uuid.UUID  `gorm:"type:uuid;index;not null" json:"conversationId"`
+	UserID            uuid.UUID  `gorm:"type:uuid;index;not null" json:"userId"`
+	JoinedAt          time.Time  `json:"joinedAt"`
+	LeftAt            *time.Time `json:"leftAt,omitempty"`
+	ProfileRevealedAt *time.Time `json:"-"`
+	HistoryHiddenAt   *time.Time `gorm:"index" json:"-"`
 }
 
 type Message struct {
-	ID                uuid.UUID  `gorm:"type:uuid;primary_key;" json:"id"`
-	ConversationID    uuid.UUID  `gorm:"type:uuid;index;not null" json:"conversationId"`
-	SenderID          uuid.UUID  `gorm:"type:uuid;index;not null" json:"senderId"`
-	SenderName        string     `gorm:"size:64" json:"senderName"`
-	Content           string     `gorm:"type:text;not null" json:"content"`
-	IsTranslated      bool       `gorm:"default:false" json:"isTranslated"`
-	TranslatedContent string     `gorm:"type:text" json:"translatedContent,omitempty"`
-	CreatedAt         time.Time  `json:"createdAt"`
+	ID                uuid.UUID `gorm:"type:uuid;primary_key;" json:"id"`
+	ConversationID    uuid.UUID `gorm:"type:uuid;index;not null" json:"conversationId"`
+	SenderID          uuid.UUID `gorm:"type:uuid;index;not null" json:"senderId"`
+	SenderName        string    `gorm:"size:64" json:"senderName"`
+	Content           string    `gorm:"type:text;not null" json:"content"`
+	IsTranslated      bool      `gorm:"default:false" json:"isTranslated"`
+	TranslatedContent string    `gorm:"type:text" json:"translatedContent,omitempty"`
+	CreatedAt         time.Time `json:"createdAt"`
 }
 
 type Room struct {

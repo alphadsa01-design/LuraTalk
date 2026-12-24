@@ -7,7 +7,6 @@ class AuraSocketClient {
   private listeners: Map<string, Set<EventHandler>> = new Map();
   private token: string | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
-  private isConnecting: boolean = false;
   private messageBuffer: string[] = [];
   private reconnectAttempts: number = 0;
 
@@ -35,94 +34,65 @@ class AuraSocketClient {
       return;
     }
 
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      this.token = token;
+    if (this.token === token && this.ws &&
+        (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
 
-    let wsUrl = process.env.NEXT_PUBLIC_WS_URL;
-    if (!wsUrl) {
-      const apiBase = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' ? (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'http://localhost:8080' : window.location.origin) : 'http://localhost:8080');
-      wsUrl = apiBase.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:');
-      if (!wsUrl.includes('/ws')) {
-        wsUrl = wsUrl.replace(/\/+$/, '') + '/ws';
-      }
-    } else {
-      // Auto-correct http/https prefixes to ws/wss
-      wsUrl = wsUrl.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:');
-      if (!wsUrl.includes('/ws')) {
-        wsUrl = wsUrl.replace(/\/+$/, '') + '/ws';
-      }
-    }
-
-    // Auto-promote ws:// to wss:// if frontend is loaded over HTTPS (prevents Mixed Content blocks)
-    if (typeof window !== 'undefined' && window.location.protocol === 'https:' && wsUrl.startsWith('ws://')) {
-      wsUrl = wsUrl.replace(/^ws:\/\//, 'wss://');
-    }
-
-    const separator = wsUrl.includes('?') ? '&' : '?';
-    const authenticatedWsUrl = `${wsUrl}${separator}token=${encodeURIComponent(token)}`;
+    if (this.token && this.token !== token) this.disconnect();
+    this.token = token;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
 
     try {
-      this.ws = new WebSocket(authenticatedWsUrl);
+      const endpoint = process.env.NEXT_PUBLIC_WS_URL || process.env.NEXT_PUBLIC_API_URL;
+      const directLocal = ['localhost', '127.0.0.1'].includes(window.location.hostname) &&
+        process.env.NEXT_PUBLIC_USE_SAME_ORIGIN !== 'true';
+      const url = new URL(endpoint || (directLocal ? `http://${window.location.hostname}:8080` : window.location.origin));
+      url.protocol = url.protocol === 'https:' || url.protocol === 'wss:' || window.location.protocol === 'https:'
+        ? 'wss:' : 'ws:';
+      if (url.pathname === '/') url.pathname = '/ws';
+      const ws = new WebSocket(url, ['aura-auth', token]);
+      this.ws = ws;
 
-      this.ws.onopen = () => {
-        this.isConnecting = false;
+      ws.onopen = () => {
+        if (this.ws !== ws) return;
         this.reconnectAttempts = 0;
+        for (const message of this.messageBuffer.splice(0)) ws.send(message);
         this.emitInternal('open', {});
+      };
 
-        // Flush any messages buffered while the connection was being established
-        while (this.messageBuffer.length > 0) {
-          const msg = this.messageBuffer.shift();
-          if (msg && this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(msg);
+      ws.onmessage = (event) => {
+        if (this.ws !== ws || typeof event.data !== 'string') return;
+        for (const line of event.data.split('\n')) {
+          try {
+            const parsed = JSON.parse(line);
+            if (typeof parsed.type === 'string') this.emitInternal(parsed.type, parsed.payload || {});
+          } catch (error) {
+            console.warn('Could not process WebSocket message', error);
           }
         }
       };
 
-      this.ws.onmessage = (event) => {
-        try {
-          const raw = typeof event.data === 'string' ? event.data : '';
-          const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
-          for (const line of lines) {
-            try {
-              const parsed = JSON.parse(line);
-              if (parsed.type) {
-                this.emitInternal(parsed.type, parsed.payload || {});
-              }
-            } catch (jsonErr) {
-              console.warn('Skipping unparsable line in WS frame', jsonErr);
-            }
-          }
-        } catch (err) {
-          console.error('Error processing WS message frame', err);
-        }
-      };
-
-      this.ws.onclose = () => {
-        this.isConnecting = false;
+      ws.onclose = () => {
+        if (this.ws !== ws) return;
+        this.ws = null;
+        this.messageBuffer = [];
         this.emitInternal('close', {});
         this.scheduleReconnect();
       };
-
-      this.ws.onerror = (error) => {
-        console.warn('WS Error encountered', error);
-      };
-    } catch (err) {
-      console.error('Failed to initialize WebSocket', err);
-      this.isConnecting = false;
+    } catch (error) {
+      console.error('Could not initialize WebSocket', error);
       this.scheduleReconnect();
     }
   }
 
   private scheduleReconnect() {
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    const delay = Math.min(1000 * Math.pow(1.5, this.reconnectAttempts), 15000) + Math.random() * 500;
-    this.reconnectAttempts++;
+    if (!this.token || this.reconnectTimer) return;
+    const delay = Math.min(1000 * Math.pow(1.5, this.reconnectAttempts++), 15000) + Math.random() * 500;
     this.reconnectTimer = setTimeout(() => {
-      if (this.token) {
-        this.connect(this.token);
-      }
+      this.reconnectTimer = null;
+      if (this.token) this.connect(this.token);
     }, delay);
   }
 
@@ -147,8 +117,7 @@ class AuraSocketClient {
     const serialized = JSON.stringify({ type, payload });
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(serialized);
-    } else {
-      // Buffer message to send as soon as connected
+    } else if (this.ws?.readyState === WebSocket.CONNECTING && this.messageBuffer.length < 32) {
       this.messageBuffer.push(serialized);
     }
   }
@@ -193,20 +162,20 @@ class AuraSocketClient {
     this.send('direct:call', { targetUserId });
   }
 
-  public acceptDirectCall(callId: string, callerId: string, roomName: string) {
-    this.send('direct:call_accept', { callId, callerId, roomName });
+  public acceptDirectCall(callId: string) {
+    this.send('direct:call_accept', { callId });
   }
 
-  public rejectDirectCall(callerId: string) {
-    this.send('direct:call_reject', { callerId });
+  public rejectDirectCall(callId: string) {
+    this.send('direct:call_reject', { callId });
   }
 
-  public blockDirectCall(callerId: string) {
-    this.send('direct:call_block', { callerId });
+  public blockDirectCall(callId: string) {
+    this.send('direct:call_block', { callId });
   }
 
-  public cancelDirectCall(targetUserId: string) {
-    this.send('direct:call_cancel', { targetUserId });
+  public cancelDirectCall(targetUserId: string, callId?: string) {
+    this.send('direct:call_cancel', { targetUserId, callId });
   }
 
   public reportUser(reportedUserId: string, reason: string, description: string) {
@@ -215,10 +184,11 @@ class AuraSocketClient {
 
   public disconnect() {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
-    }
+    this.reconnectTimer = null;
+    this.token = null;
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
     this.messageBuffer = [];
   }
 }

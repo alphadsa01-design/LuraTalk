@@ -113,44 +113,12 @@ export default function GameOverlay({
     if (!isMyTurn || board[idx] !== '' || status !== 'in_progress') return;
     sounds.playClick();
 
-    const nextBoard = [...board];
-    nextBoard[idx] = mySymbol;
-
-    const { winner: winSymbol } = checkWinner(nextBoard);
-    let nextStatus = 'in_progress';
-    let nextWinner: string | null = null;
-
-    if (winSymbol) {
-      nextStatus = 'won';
-      nextWinner = winSymbol;
-    } else if (nextBoard.every((c) => c !== '')) {
-      nextStatus = 'draw';
-    }
-
-    useGameStore.setState({
-      board: nextBoard,
-      status: nextStatus,
-      winner: nextWinner,
-    });
-
-    onSendAction('move', 'tictactoe', {
-      cell: idx,
-      symbol: mySymbol,
-      board: nextBoard,
-      status: nextStatus,
-      winner: nextWinner,
-    });
+    onSendAction('move', 'tictactoe', { cell: idx });
   };
 
   const handleResetTicTacToe = () => {
     sounds.playClick();
-    const emptyBoard = Array(9).fill('');
-    useGameStore.setState({
-      board: emptyBoard,
-      status: 'in_progress',
-      winner: null,
-    });
-    onSendAction('reset', 'tictactoe', { board: emptyBoard, status: 'in_progress' });
+    onSendAction('reset', 'tictactoe');
   };
 
   // Dark & Sexy Questions Handlers (Non-Repeating Curated Queue)

@@ -1,6 +1,6 @@
-# AuraVoice WebSocket Real-Time Protocol Specification
+# AirTalk WebSocket Real-Time Protocol Specification
 
-WebSocket Endpoint: `ws://localhost:8080/ws?token=<JWT>`
+Native development uses `ws://localhost:8080/ws`. Browser clients offer the WebSocket subprotocols `aura-auth` and the session JWT. Native clients can also send an `Authorization: Bearer` header. Deployments use a same-origin `wss://` connection.
 
 All messages follow the envelope format:
 ```json
@@ -19,9 +19,13 @@ All messages follow the envelope format:
 | `queue:join` | `mode`, `preferences` | Enters matchmaking queue |
 | `queue:leave` | `{}` | Leaves matchmaking queue |
 | `match:next` | `mode`, `preferences` | Skips current match & immediately re-queues |
+| `direct:call` | `targetUserId` | Requests a short-lived invitation |
+| `direct:call_accept`, `direct:call_reject`, `direct:call_block`, `direct:call_cancel` | `callId` | Responds to the authenticated user’s invitation |
+| `call:end` | `roomName` | Ends the current call |
+| `webrtc:signal` | `roomName`, `type`, event fields | Relays local WebRTC signaling within the current room |
 | `chat:send` | `content`, `sourceLang`, `targetLang`, `enableTranslation` | Sends in-call chat message |
 | `chat:typing` | `{}` | Broadcasts typing indicator to peer |
-| `mystery:reveal_request` | `{}` | Requests next progressive mystery reveal stage |
+| `mystery:reveal_request` | `{}` | Shares the caller’s next profile stage with the peer |
 | `game:action` | `actionType`, `gameType`, `data` | Sends move, vote, or answer in mini-game |
 | `friend:request` | `friendId` | Sends mutual friend request |
 | `safety:block` | `blockedUserId` | Blocks user and immediately disconnects |
@@ -35,10 +39,11 @@ All messages follow the envelope format:
 |---|---|---|
 | `system:connected` | `userId`, `username`, `timestamp` | Connection handshake confirmed |
 | `queue:status` | `status`, `mode`, `message` | Queue status update |
-| `match:found` | `matchId`, `roomName`, `livekitToken`, `livekitUrl`, `peer`, `icebreakerSuggestion` | Match paired successfully |
-| `match:peer_left` | `userId`, `reason` | Peer left or skipped |
+| `match:found` | `matchId`, `roomName`, `mode`, `selfId`, `livekitToken`, `livekitUrl`, `peer`, `icebreakerSuggestion` | Match paired successfully |
+| `match:peer_left` | `roomName`, `reason` | Peer left or skipped |
 | `chat:message` | `id`, `conversationId`, `senderId`, `senderName`, `content`, `isTranslated`, `translatedContent`, `timestamp` | Broadcasts text chat message |
-| `mystery:update` | `userId`, `mysteryLevel` | Mystery level updated |
+| `mystery:update` | `id`, `mysteryLevel`, fields visible at that stage | Peer profile updated |
+| `mystery:self_update` | `mysteryLevel` | Confirms your own profile reveal |
 | `game:update` | `gameId`, `gameType`, `turn`, `status`, `board`, `scores`, `customData` | Synchronized game state |
 | `friend:update` | `status`, `friendId`, `message` | Friend request accepted |
 | `safety:alert` | `message` | Safety notification or rate limit warning |

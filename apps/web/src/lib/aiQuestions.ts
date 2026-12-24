@@ -295,67 +295,10 @@ export function getNextCuratedWYRCard(): WYRCard {
   return WYR_TEMPLATES[randIdx];
 }
 
-/**
- * Generate a fresh, non-repeating Dark Fantasy AI Question (Powered by Google Gemini + Curated Fallback)
- */
 export async function generateAIDarkQuestion(): Promise<DarkQuestion> {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2500);
-
-    const res = await fetch('/api/ai/generate-question', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'dark_question', category: 'Dark Fantasy & Sexy' }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-
-    if (res.ok) {
-      const json = await res.json();
-      if (json?.data?.question) {
-        return {
-          category: json.data.category || 'Dark Fantasy & Sexy',
-          question: json.data.question,
-          tag: json.data.tag || 'Unfiltered AI',
-        };
-      }
-    }
-  } catch (err) {
-    console.warn('[AI Questions] Gemini request timed out or failed, using instant curated non-repeating engine:', err);
-  }
-
   return getNextCuratedDarkQuestion();
 }
 
-/**
- * Generate a fresh, non-repeating Would You Rather Dark Fantasy Card (Powered by Google Gemini + Fallback)
- */
 export async function generateAIWYRCard(): Promise<WYRCard> {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2500);
-
-    const res = await fetch('/api/ai/generate-question', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'wyr' }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-
-    if (res.ok) {
-      const json = await res.json();
-      if (json?.data?.optionA && json?.data?.optionB) {
-        return {
-          optionA: json.data.optionA,
-          optionB: json.data.optionB,
-        };
-      }
-    }
-  } catch (err) {
-    console.warn('[AI Questions] Gemini WYR request timed out or failed, using instant local engine:', err);
-  }
-
   return getNextCuratedWYRCard();
 }

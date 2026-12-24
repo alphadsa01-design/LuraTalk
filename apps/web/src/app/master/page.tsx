@@ -1,5 +1,6 @@
 'use client';
 
+import { getApiBase } from '@/lib/api';
 import React, { useEffect, useState, useMemo } from 'react';
 import {
   Shield,
@@ -120,7 +121,7 @@ export default function AdminPage() {
     setIsPinging(true);
     const start = performance.now();
     try {
-      const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
+      const API_URL = getApiBase();
       await fetch(`${API_URL}/health`, { method: 'GET', cache: 'no-store' });
       const duration = Math.round(performance.now() - start);
       setPingLatency(duration);
@@ -271,7 +272,7 @@ export default function AdminPage() {
                 SFU Mesh: Connected
               </span>
               <span className="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-[11px] font-medium text-gray-300">
-                Redis Queue: Sub-100ms
+                In-memory match queue
               </span>
             </div>
 
@@ -406,7 +407,7 @@ export default function AdminPage() {
               <div className="w-full bg-white/5 h-1.5 rounded-full mt-4 overflow-hidden">
                 <div className="bg-indigo-500 h-full rounded-full w-[25%]" />
               </div>
-              <p className="text-[11px] text-gray-500 mt-2">Redis atomic matchmaking</p>
+              <p className="text-[11px] text-gray-500 mt-2">Pending matchmaking tickets</p>
             </motion.div>
 
             {/* Latency P95 */}

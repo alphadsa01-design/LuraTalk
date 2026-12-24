@@ -194,7 +194,7 @@ func (h *Handler) GetRooms(w http.ResponseWriter, r *http.Request) {
 	database.DB.Where("is_active = ?", true).Find(&rooms)
 
 	for i := range rooms {
-		roomName := "lounge_" + rooms[i].ID.String()[:8]
+		roomName := "lounge_" + rooms[i].ID.String()
 		rooms[i].CurrentParticipants = h.Hub.GetRoomParticipantCount(roomName)
 	}
 
@@ -211,12 +211,22 @@ func (h *Handler) GetRoomToken(w http.ResponseWriter, r *http.Request) {
 
 	roomIDStr := chi.URLParam(r, "id")
 	var room models.Room
-	if err := database.DB.First(&room, "id = ?", roomIDStr).Error; err != nil {
+	if err := database.DB.First(&room, "id = ? AND is_active = ?", roomIDStr).Error; err != nil {
 		http.Error(w, "Room not found", http.StatusNotFound)
 		return
 	}
 
-	roomName := "lounge_" + room.ID.String()[:8]
+	roomName := "lounge_" + room.ID.String()
+	participants, err := h.LiveKitGen.EnsureTopicRoom(r.Context(), roomName, room.MaxParticipants)
+	if err != nil {
+		http.Error(w, "Room media server unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if participants >= room.MaxParticipants {
+		http.Error(w, "Room is full", http.StatusConflict)
+		return
+	}
+	room.CurrentParticipants = participants
 	lkToken, err := h.LiveKitGen.GenerateRoomToken(roomName, user.ID.String(), user.Username, true)
 	if err != nil {
 		http.Error(w, "Failed to generate room token", http.StatusInternalServerError)
@@ -531,7 +541,7 @@ func (h *Handler) GetHistory(w http.ResponseWriter, r *http.Request) {
 
 	// Fetch participant records for this user
 	var participants []models.ConversationParticipant
-	database.DB.Where("user_id = ?", user.ID).Order("joined_at desc").Limit(50).Find(&participants)
+	database.DB.Where("user_id = ? AND history_hidden_at IS NULL", user.ID).Order("joined_at desc").Limit(50).Find(&participants)
 
 	type HistoryItem struct {
 		ID              uuid.UUID         `json:"id"`
@@ -554,6 +564,10 @@ func (h *Handler) GetHistory(w http.ResponseWriter, r *http.Request) {
 		// Find other participant
 		var otherParticipant models.ConversationParticipant
 		if err := database.DB.Where("conversation_id = ? AND user_id != ?", p.ConversationID, user.ID).First(&otherParticipant).Error; err != nil {
+			continue
+		}
+
+		if conv.Type == "random_mystery" && otherParticipant.ProfileRevealedAt == nil {
 			continue
 		}
 
@@ -614,7 +628,16 @@ func (h *Handler) DeleteHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	database.DB.Where("id = ? AND user_id = ?", pUUID, user.ID).Delete(&models.ConversationParticipant{})
+	result := database.DB.Model(&models.ConversationParticipant{}).
+		Where("user_id = ? AND (id = ? OR conversation_id = ?)", user.ID, pUUID, pUUID).Update("history_hidden_at", time.Now().UTC())
+	if result.Error != nil {
+		http.Error(w, "Could not remove call history", http.StatusInternalServerError)
+		return
+	}
+	if result.RowsAffected == 0 {
+		http.Error(w, "History entry not found", http.StatusNotFound)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]bool{"success": true})
@@ -763,6 +786,12 @@ func (h *Handler) ActionAdminReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.EqualFold(strings.TrimSpace(body.Action), "banned") {
+		var report models.Report
+		if err := database.DB.First(&report, "id = ?", reportUUID).Error; err == nil {
+			h.Hub.DisconnectUser(report.ReportedID.String())
+		}
+	}
 	telemetry.Monitor.RecordEvent(telemetry.EventAdminAction)
 	log.Printf("[ADMIN AUDIT] ip=%s action=ACTION_REPORT reportId=%s reportAction=%s", r.RemoteAddr, reportIDStr, body.Action)
 
@@ -916,7 +945,7 @@ func (h *Handler) BlockUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Immediately update in-memory matchmaking block table
-	h.MatchEngine.AddBlock(user.ID.String(), body.BlockedID)
+	h.MatchEngine.AddBlock(user.ID.String(), blockedUUID.String())
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(block)

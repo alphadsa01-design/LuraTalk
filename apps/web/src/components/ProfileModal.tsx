@@ -10,7 +10,7 @@ import {
   Sparkles,
   Shuffle,
 } from 'lucide-react';
-import { useUserStore, AVATAR_PRESETS, getDicebearAvatarUrl } from '@/stores/useUserStore';
+import { useUserStore, AVATAR_PRESETS, getAvatarUrl } from '@/stores/useUserStore';
 import { motion, AnimatePresence } from 'framer-motion';
 
 const CURATED_TOPICS = [
@@ -79,7 +79,7 @@ export default function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
           <div className="flex items-center gap-3">
             <div className={`w-11 h-11 rounded-2xl bg-gradient-to-tr ${currentAvatar.gradient} p-0.5 shadow-md overflow-hidden shrink-0`}>
               <img
-                src={getDicebearAvatarUrl(avatarSeed)}
+                src={getAvatarUrl(avatarSeed)}
                 alt="Avatar"
                 className="w-full h-full object-cover rounded-[13px] bg-slate-900/50"
               />

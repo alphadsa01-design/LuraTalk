@@ -1,7 +1,10 @@
 package games
 
 import (
+	"errors"
+	"maps"
 	"math/rand"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,9 +25,9 @@ type GameSession struct {
 	GameID     string                 `json:"gameId"`
 	RoomName   string                 `json:"roomName"`
 	GameType   GameType               `json:"gameType"`
-	Players    []string               `json:"players"`    // userIDs [player1, player2]
-	Turn       string                 `json:"turn"`       // current userID
-	Status     string                 `json:"status"`     // "in_progress", "won", "draw"
+	Players    []string               `json:"players"` // userIDs [player1, player2]
+	Turn       string                 `json:"turn"`    // current userID
+	Status     string                 `json:"status"`  // "in_progress", "won", "draw"
 	Winner     string                 `json:"winner,omitempty"`
 	Board      [9]string              `json:"board"` // For Tic-Tac-Toe
 	Scores     map[string]int         `json:"scores"`
@@ -158,7 +161,7 @@ var wyrCards = []map[string]string{
 }
 
 // StartGame initializes a new synchronized multiplayer game in a call room
-func (gm *GameManager) StartGame(roomName string, gType GameType, player1, player2 string) *GameSession {
+func (gm *GameManager) StartGame(roomName string, gType GameType, player1, player2 string, data map[string]interface{}) *GameSession {
 	gm.mu.Lock()
 	defer gm.mu.Unlock()
 
@@ -181,11 +184,17 @@ func (gm *GameManager) StartGame(roomName string, gType GameType, player1, playe
 		r := rand.New(rand.NewSource(time.Now().UnixNano()))
 		q := darkQuestions[r.Intn(len(darkQuestions))]
 		session.CustomData["question"] = q
+		if question, ok := data["question"].(map[string]interface{}); ok {
+			session.CustomData["question"] = question
+		}
 		session.CustomData["reactions"] = make(map[string]string)
 	case GameWouldYouRather:
 		r := rand.New(rand.NewSource(time.Now().UnixNano()))
 		card := wyrCards[r.Intn(len(wyrCards))]
 		session.CustomData["card"] = card
+		if supplied, ok := data["card"].(map[string]interface{}); ok {
+			session.CustomData["card"] = supplied
+		}
 		session.CustomData["votes"] = make(map[string]string)
 	case GameTwentyQuestions:
 		session.CustomData["questionsLeft"] = 20
@@ -193,7 +202,7 @@ func (gm *GameManager) StartGame(roomName string, gType GameType, player1, playe
 	}
 
 	gm.sessions[roomName] = session
-	return session
+	return session.snapshot()
 }
 
 // HandleAction processes a move / guess / vote from a player
@@ -206,72 +215,32 @@ func (gm *GameManager) HandleAction(roomName, userID string, actionType string, 
 		return nil, nil
 	}
 
+	if !slices.Contains(session.Players, userID) {
+		return nil, errors.New("player is not in the game")
+	}
 	session.UpdatedAt = time.Now().UTC()
 
 	switch session.GameType {
 	case GameTicTacToe:
 		if actionType == "move" {
-			// If client provided full verified board state, adopt it directly
-			if bRaw, ok := payload["board"].([]interface{}); ok && len(bRaw) == 9 {
-				for i, v := range bRaw {
-					if s, ok := v.(string); ok {
-						session.Board[i] = s
-					}
-				}
-				if st, ok := payload["status"].(string); ok && st != "" {
-					session.Status = st
-				}
-				if wn, ok := payload["winner"].(string); ok {
-					session.Winner = wn
-					if wn != "" {
-						session.Scores[userID]++
-					}
-				}
-				// Switch turn to opposing player
-				if len(session.Players) > 1 {
-					if session.Turn == session.Players[0] {
-						session.Turn = session.Players[1]
-					} else {
-						session.Turn = session.Players[0]
-					}
-				}
-				return session, nil
+			cell, ok := payload["cell"].(float64)
+			if !ok || cell < 0 || cell >= 9 || cell != float64(int(cell)) ||
+				session.Turn != userID || session.Status != "in_progress" || session.Board[int(cell)] != "" {
+				return session.snapshot(), errors.New("invalid move")
 			}
-
-			var cell int = -1
-			if cf, ok := payload["cell"].(float64); ok {
-				cell = int(cf)
-			} else if ci, ok := payload["cell"].(int); ok {
-				cell = ci
+			symbol, nextPlayer := "X", session.Players[1]
+			if userID == session.Players[1] {
+				symbol, nextPlayer = "O", session.Players[0]
 			}
-
-			if cell >= 0 && cell <= 8 && session.Board[cell] == "" && session.Status == "in_progress" {
-				symbol := "X"
-				if sym, ok := payload["symbol"].(string); ok && (sym == "X" || sym == "O") {
-					symbol = sym
-				} else if len(session.Players) > 1 && userID == session.Players[1] {
-					symbol = "O"
-				}
-
-				session.Board[cell] = symbol
-
-				// Check winner across 3 rows, 3 columns, and 2 diagonals
-				if checkTicTacToeWinner(session.Board, symbol) {
-					session.Status = "won"
-					session.Winner = userID
-					session.Scores[userID]++
-				} else if isBoardFull(session.Board) {
-					session.Status = "draw"
-				} else {
-					// Switch turn to opposing player
-					if len(session.Players) > 1 {
-						if session.Turn == session.Players[0] {
-							session.Turn = session.Players[1]
-						} else {
-							session.Turn = session.Players[0]
-						}
-					}
-				}
+			session.Board[int(cell)] = symbol
+			if checkTicTacToeWinner(session.Board, symbol) {
+				session.Status = "won"
+				session.Winner = userID
+				session.Scores[userID]++
+			} else if isBoardFull(session.Board) {
+				session.Status = "draw"
+			} else {
+				session.Turn = nextPlayer
 			}
 		} else if actionType == "reset" {
 			session.Board = [9]string{}
@@ -332,20 +301,32 @@ func (gm *GameManager) HandleAction(roomName, userID string, actionType string, 
 		}
 	}
 
-	return session, nil
+	return session.snapshot(), nil
 }
 
-func (gm *GameManager) GetSession(roomName string) *GameSession {
-	gm.mu.RLock()
-	defer gm.mu.RUnlock()
-	return gm.sessions[roomName]
+func (s *GameSession) snapshot() *GameSession {
+	snapshot := *s
+	snapshot.Scores = maps.Clone(s.Scores)
+	snapshot.CustomData = maps.Clone(s.CustomData)
+	for key, value := range snapshot.CustomData {
+		if entries, ok := value.(map[string]string); ok {
+			snapshot.CustomData[key] = maps.Clone(entries)
+		}
+	}
+	return &snapshot
+}
+
+func (gm *GameManager) EndGame(roomName string) {
+	gm.mu.Lock()
+	defer gm.mu.Unlock()
+	delete(gm.sessions, roomName)
 }
 
 func checkTicTacToeWinner(board [9]string, s string) bool {
 	lines := [][]int{
 		{0, 1, 2}, {3, 4, 5}, {6, 7, 8}, // Rows
 		{0, 3, 6}, {1, 4, 7}, {2, 5, 8}, // Cols
-		{0, 4, 8}, {2, 4, 6},             // Diagonals
+		{0, 4, 8}, {2, 4, 6}, // Diagonals
 	}
 	for _, l := range lines {
 		if board[l[0]] == s && board[l[1]] == s && board[l[2]] == s {

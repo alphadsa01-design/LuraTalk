@@ -24,13 +24,45 @@ type Client struct {
 	Username     string
 	AvatarID     string
 	ActiveRoom   string
-	MysteryLevel int // 1: anonymous, 2: shared interests, 3: full profile
+	MysteryLevel int // Room state is guarded by Hub.mu.
+	queueTicket  string
+	publicID     string
+	profile      matchProfile
 	mu           sync.Mutex
 	isClosed     bool
 
 	// Inbound message flood protection
 	msgCount    int
 	windowStart time.Time
+}
+
+type matchProfile struct {
+	Username        string   `json:"username"`
+	AvatarID        string   `json:"avatarId,omitempty"`
+	CountryCode     string   `json:"countryCode,omitempty"`
+	Mood            string   `json:"mood,omitempty"`
+	Intention       string   `json:"intention,omitempty"`
+	SharedInterests []string `json:"sharedInterests,omitempty"`
+}
+
+type peerView struct {
+	matchProfile
+	ID           string `json:"id"`
+	AccountID    string `json:"accountId,omitempty"`
+	MysteryLevel int    `json:"mysteryLevel"`
+}
+
+func (c *Client) publicProfile() peerView {
+	profile := c.profile
+	accountID := c.UserID
+	if c.MysteryLevel < 3 {
+		profile = matchProfile{Username: "Stranger"}
+		accountID = ""
+		if c.MysteryLevel == 2 {
+			profile.SharedInterests = c.profile.SharedInterests
+		}
+	}
+	return peerView{profile, c.publicID, accountID, c.MysteryLevel}
 }
 
 func (c *Client) CloseSend() {
@@ -49,7 +81,10 @@ type WSMessage struct {
 
 func (c *Client) ReadPump() {
 	defer func() {
-		c.Hub.Unregister <- c
+		select {
+		case c.Hub.Unregister <- c:
+		case <-c.Hub.done:
+		}
 		c.Conn.Close()
 	}()
 

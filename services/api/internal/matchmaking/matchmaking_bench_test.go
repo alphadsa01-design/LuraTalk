@@ -7,7 +7,7 @@ import (
 )
 
 func BenchmarkMatchmakingThroughput(b *testing.B) {
-	engine := NewEngine("", nil)
+	engine := NewEngine(nil)
 	defer engine.Stop()
 
 	b.ResetTimer()
@@ -31,7 +31,7 @@ func BenchmarkMatchmakingThroughput(b *testing.B) {
 }
 
 func BenchmarkMatchScoringAlgorithm(b *testing.B) {
-	engine := NewEngine("", nil)
+	engine := NewEngine(nil)
 	defer engine.Stop()
 
 	tA := &MatchTicket{

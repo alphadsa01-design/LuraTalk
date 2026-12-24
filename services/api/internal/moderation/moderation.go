@@ -11,6 +11,7 @@ import (
 	"airtak/services/api/internal/telemetry"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type ModerationService struct{}
@@ -121,28 +122,29 @@ func (s *ModerationService) ActionReport(reportID uuid.UUID, action string) erro
 		return err
 	}
 
-	report.Status = action
-	if err := database.DB.Save(&report).Error; err != nil {
-		return err
-	}
-
-	if action == "banned" {
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&report).Update("status", action).Error; err != nil {
+			return err
+		}
+		if action != "banned" && action != "warned" {
+			return nil
+		}
 		var user models.User
-		if err := database.DB.First(&user, "id = ?", report.ReportedID).Error; err == nil {
+		if err := tx.First(&user, "id = ?", report.ReportedID).Error; err != nil {
+			return err
+		}
+		if action == "banned" {
 			user.IsBanned = true
 			user.TrustScore = 0
-			database.DB.Save(&user)
-			telemetry.Monitor.RecordEvent(telemetry.EventAccountBan)
+		} else {
+			user.TrustScore = max(0, user.TrustScore-20)
 		}
-	} else if action == "warned" {
-		var user models.User
-		if err := database.DB.First(&user, "id = ?", report.ReportedID).Error; err == nil {
-			user.TrustScore -= 20
-			if user.TrustScore < 0 {
-				user.TrustScore = 0
-			}
-			database.DB.Save(&user)
-		}
+		return tx.Select("is_banned", "trust_score").Updates(&user).Error
+	}); err != nil {
+		return err
+	}
+	if action == "banned" {
+		telemetry.Monitor.RecordEvent(telemetry.EventAccountBan)
 	}
 
 	return nil

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -34,7 +35,8 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 				SlowThreshold:             200 * time.Millisecond, // Alert on queries exceeding 200ms
 				LogLevel:                  logger.Warn,
 				IgnoreRecordNotFoundError: true,
-				Colorful:                  true,
+				Colorful:                  false,
+				ParameterizedQueries:      true,
 			},
 		),
 		NowFunc: func() time.Time {
@@ -49,10 +51,15 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 	// Configure Production Connection Pool
 	sqlDB, err := db.DB()
 	if err == nil {
-		sqlDB.SetMaxOpenConns(50)                  // Max simultaneous open connections
-		sqlDB.SetMaxIdleConns(25)                  // Max idle connections in pool
-		sqlDB.SetConnMaxLifetime(10 * time.Minute) // Maximum duration a connection may be reused
-		sqlDB.SetConnMaxIdleTime(5 * time.Minute)  // Close idle connections after 5m
+		if dialector.Name() == "sqlite" {
+			sqlDB.SetMaxOpenConns(1)
+			sqlDB.SetMaxIdleConns(1)
+		} else {
+			sqlDB.SetMaxOpenConns(50) // Max simultaneous open connections
+			sqlDB.SetMaxIdleConns(25)
+			sqlDB.SetConnMaxLifetime(10 * time.Minute)
+			sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+		}
 	}
 
 	// Auto-migrate tables
@@ -69,7 +76,7 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 		&models.ConversationMemory{},
 	)
 	if err != nil {
-		log.Printf("Warning during AutoMigrate: %v", err)
+		return nil, fmt.Errorf("migrate database: %w", err)
 	}
 
 	DB = db

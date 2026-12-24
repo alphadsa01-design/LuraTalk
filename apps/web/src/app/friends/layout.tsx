@@ -4,7 +4,7 @@ export const metadata: Metadata = {
   title: 'Connections & Friends — LuraTalk',
   description: 'Manage your anonymous connections and past conversation partners on LuraTalk.',
   alternates: {
-    canonical: 'https://luratalk.vercel.app/friends',
+    canonical: '/friends',
   },
 };
 

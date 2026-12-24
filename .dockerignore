@@ -7,3 +7,10 @@ dump.rdb
 .git
 .env*
 .DS_Store
+
+**/.env*
+**/*.pem
+**/*.key
+**/*.crt
+**/*.cert
+**/*.tsbuildinfo

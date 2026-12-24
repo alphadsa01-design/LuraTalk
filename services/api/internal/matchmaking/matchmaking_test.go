@@ -6,7 +6,7 @@ import (
 )
 
 func TestMatchmakingScoring(t *testing.T) {
-	engine := NewEngine("", nil)
+	engine := NewEngine(nil)
 	defer engine.Stop()
 
 	tA := &MatchTicket{
@@ -52,7 +52,7 @@ func TestMatchmakingScoring(t *testing.T) {
 }
 
 func TestBlockPreventsMatching(t *testing.T) {
-	engine := NewEngine("", nil)
+	engine := NewEngine(nil)
 	defer engine.Stop()
 
 	tA := &MatchTicket{TicketID: "t-1", UserID: "user-1", Mode: ModeVoice}
@@ -66,7 +66,7 @@ func TestBlockPreventsMatching(t *testing.T) {
 }
 
 func TestSelfMatchPrevented(t *testing.T) {
-	engine := NewEngine("", nil)
+	engine := NewEngine(nil)
 	defer engine.Stop()
 
 	tA := &MatchTicket{TicketID: "t-1", UserID: "user-1", Mode: ModeVoice}

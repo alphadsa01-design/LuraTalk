@@ -1,4 +1,0 @@
-{
-  "buildCommand": "[ -d apps/web ] && npm run build --prefix apps/web || npm run build",
-  "framework": "nextjs"
-}

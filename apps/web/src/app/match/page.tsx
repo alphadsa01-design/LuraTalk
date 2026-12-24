@@ -25,7 +25,7 @@ import {
   ScreenShareOff,
   X,
 } from 'lucide-react';
-import { useUserStore, getDicebearAvatarUrl, AVATAR_PRESETS } from '@/stores/useUserStore';
+import { useUserStore, getAvatarUrl, AVATAR_PRESETS } from '@/stores/useUserStore';
 import { useCallStore } from '@/stores/useCallStore';
 import { useGameStore } from '@/stores/useGameStore';
 import { socketClient } from '@/lib/socket';
@@ -66,7 +66,8 @@ export default function MatchPage() {
 function MatchPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const initialMode = (searchParams.get('mode') as 'voice' | 'text' | 'mystery') || 'voice';
+  const requestedMode = searchParams.get('mode');
+  const initialMode = requestedMode === 'text' || requestedMode === 'mystery' ? requestedMode : 'voice';
 
   const {
     token,
@@ -78,6 +79,7 @@ function MatchPageContent() {
     targetLanguages,
     interests,
     countryPreference,
+    preferredCountry,
     oneQuestionAnswer,
     enableAiAssistant,
     enableLiveTranslation,
@@ -89,6 +91,8 @@ function MatchPageContent() {
     status,
     mode,
     peer,
+    selfId,
+    selfMysteryLevel,
     isInitiator,
     isMuted,
     isDeafened,
@@ -116,7 +120,7 @@ function MatchPageContent() {
     incrementDuration,
     addMessage,
     setPeerTyping,
-    updateMysteryLevel,
+    updatePeerProfile,
     resetCall,
   } = useCallStore();
 
@@ -127,6 +131,7 @@ function MatchPageContent() {
   const [friendRequested, setFriendRequested] = useState(false);
   const friendRequestedRef = useRef(false);
   const [screenShareToast, setScreenShareToast] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const [micPermissionDenied, setMicPermissionDenied] = useState(false);
 
   const updateFriendRequested = (val: boolean) => {
@@ -138,6 +143,7 @@ function MatchPageContent() {
   const [isAudioSettingsOpen, setIsAudioSettingsOpen] = useState(false);
 
   const [directCallState, setDirectCallState] = useState<'idle' | 'ringing' | 'rejected' | 'failed'>('idle');
+  const outgoingCallId = useRef<string | undefined>(undefined);
   const [directCallMessage, setDirectCallMessage] = useState<string>('');
   const directPartnerName = searchParams?.get('partnerName') || 'Partner';
   const callPartnerId = searchParams?.get('callPartnerId');
@@ -202,13 +208,7 @@ function MatchPageContent() {
 
       if (!isMounted || !activeToken) return;
 
-      setMode(initialMode);
       socketClient.connect(activeToken);
-
-      // Pre-warm microphone hardware in background so match audio connects in <100ms
-      if (initialMode === 'voice' || initialMode === 'mystery') {
-        webrtcEngine.warmupMicrophone().catch(() => {});
-      }
 
       const acceptedCall = searchParams?.get('acceptedCall') === '1';
       const currentCallState = useCallStore.getState();
@@ -222,42 +222,21 @@ function MatchPageContent() {
         return;
       }
 
-      // If accepted direct call, immediately start WebRTC audio
-      if (acceptedCall) {
-        if (currentCallState.roomName) {
-          webrtcEngine.startCall({
-            isInitiator: false,
-            roomName: currentCallState.roomName,
-            onSpeakingChange: (spk) => setSpeaking(spk),
-            onPeerSpeakingChange: (peerSpk) => setPeerSpeaking(peerSpk),
-            onDisconnected: () => {
-              console.log('[Match] WebRTC audio disconnected');
-            },
-            onError: (err) => {
-              if (err?.name === 'NotAllowedError') {
-                console.warn('[Match] Microphone permission was not granted by user');
-                setMicPermissionDenied(true);
-              } else {
-                console.warn('[Match] Handled WebRTC Call Error:', err);
-              }
-            },
-          });
-        }
+      if (acceptedCall) return;
+      setMode(initialMode);
+      if (callPartnerId) {
+        setStatus('searching');
+        setDirectCallState('ringing');
+        socketClient.directCall(callPartnerId);
       } else {
-        if (callPartnerId) {
-          setStatus('searching');
-          setDirectCallState('ringing');
-          socketClient.directCall(callPartnerId);
-        } else {
-          resetCall();
-          handleStartQueue(initialMode);
-        }
+        resetCall();
+        handleStartQueue(initialMode);
       }
     }
 
     const recordCallToLocalStorage = () => {
       const state = useCallStore.getState();
-      if (state.peer) {
+      if (state.peer?.accountId) {
         saveLocalCallHistoryItem({
           id: state.matchId || `call_${Date.now()}`,
           conversationId: state.matchId || `call_${Date.now()}`,
@@ -265,7 +244,7 @@ function MatchPageContent() {
           durationSeconds: state.callDuration || 0,
           createdAt: new Date().toISOString(),
           partner: {
-            id: state.peer.id,
+            id: state.peer.accountId,
             username: state.peer.username,
             avatarId: state.peer.avatarId || state.peer.username,
             countryCode: state.peer.countryCode,
@@ -295,16 +274,19 @@ function MatchPageContent() {
         mood,
         intention,
         countryPreference,
+        preferredCountry,
         oneQuestionAnswer,
       });
     };
 
     const unsubMatch = socketClient.on('match:found', (payload: any) => {
       setDirectCallState('idle');
+      outgoingCallId.current = undefined;
+      setConnectionError(null);
       sounds.playMatchFound();
-      notifications.showMatchFound(payload.partner?.username || 'Stranger');
+      notifications.showMatchFound(payload.peer?.username || 'Stranger');
       setMatchFound(payload);
-      if (payload.mode === 'voice' || payload.mode === 'mystery' || initialMode !== 'text') {
+      if (payload.mode !== 'text') {
         webrtcEngine.startCall({
           isInitiator: payload.isInitiator,
           livekitToken: payload.livekitToken,
@@ -313,27 +295,28 @@ function MatchPageContent() {
           onSpeakingChange: (spk) => setSpeaking(spk),
           onPeerSpeakingChange: (peerSpk) => setPeerSpeaking(peerSpk),
           onDisconnected: () => {
-            console.log('[Match] WebRTC audio disconnected');
+            setConnectionError('Media disconnected. You can start another match.');
           },
           onError: (err) => {
             if (err?.name === 'NotAllowedError') {
               console.warn('[Match] Microphone permission was not granted by user');
               setMicPermissionDenied(true);
             } else {
-              console.warn('[Match] Handled WebRTC Call Error:', err);
+              setConnectionError(err.message || 'Could not connect audio.');
             }
           },
         });
       }
     });
 
-    const unsubRinging = socketClient.on('direct:outgoing_ringing', () => {
+    const unsubRinging = socketClient.on('direct:outgoing_ringing', (data) => {
+      outgoingCallId.current = data.callId;
       setDirectCallState('ringing');
     });
 
     const unsubDirectRejected = socketClient.on('direct:call_rejected', (data: any) => {
       setDirectCallState('rejected');
-      setDirectCallMessage(data.message || 'Call was declined.');
+      setDirectCallMessage(data.message || (data.reason === 'expired' ? 'Call invitation expired.' : 'Call ended before connecting.'));
       sounds.playEndCall();
     });
 
@@ -343,9 +326,44 @@ function MatchPageContent() {
       sounds.playEndCall();
     });
 
-    const unsubPeerLeft = socketClient.on('match:peer_left', () => {
-      triggerAutoNextMatch();
+    const unsubPeerLeft = socketClient.on('match:peer_left', (data) => {
+      if (useCallStore.getState().roomName !== data.roomName) return;
+      if (useCallStore.getState().autoConnectNext && !data.roomName?.startsWith('direct_')) {
+        triggerAutoNextMatch();
+      } else {
+        recordCallToLocalStorage();
+        webrtcEngine.cleanup();
+        resetCall();
+      }
     });
+
+    let reconnect = false;
+    const unsubClose = socketClient.on('close', () => {
+      const state = useCallStore.getState();
+      reconnect = state.status === 'searching' && !callPartnerId;
+      if (state.status === 'matched') {
+        recordCallToLocalStorage();
+        webrtcEngine.cleanup();
+        resetCall();
+      }
+      if (callPartnerId && state.status === 'searching') {
+        setDirectCallState('failed');
+        setDirectCallMessage('Connection lost while ringing.');
+      }
+      setConnectionError('Connection lost. Reconnecting…');
+    });
+    const unsubOpen = socketClient.on('open', () => {
+      setConnectionError(null);
+      if (reconnect) handleStartQueue(useCallStore.getState().mode);
+      reconnect = false;
+    });
+    const unsubQueue = socketClient.on('queue:status', (data) => {
+      if (data.status === 'error') {
+        setStatus('idle');
+        setConnectionError(data.message);
+      }
+    });
+    const unsubSafety = socketClient.on('safety:alert', (data) => setConnectionError(data.message));
 
     const unsubChat = socketClient.on('chat:message', (payload: any) => {
       // Ignore if sender is self (since sender already rendered optimistically)
@@ -362,9 +380,12 @@ function MatchPageContent() {
     });
 
     const unsubMystery = socketClient.on('mystery:update', (payload: any) => {
-      updateMysteryLevel(payload.mysteryLevel);
+      updatePeerProfile(payload);
     });
 
+    const unsubSelfMystery = socketClient.on('mystery:self_update', ({ mysteryLevel }) => {
+      useCallStore.setState({ selfMysteryLevel: mysteryLevel });
+    });
     const unsubGame = socketClient.on('game:update', (payload: any) => {
       updateGameState(payload);
     });
@@ -422,6 +443,11 @@ function MatchPageContent() {
       unsubDirectRejected();
       unsubDirectFailed();
       unsubPeerLeft();
+      unsubClose();
+      unsubOpen();
+      unsubQueue();
+      unsubSafety();
+      unsubSelfMystery();
       unsubChat();
       unsubTyping();
       unsubMystery();
@@ -431,10 +457,11 @@ function MatchPageContent() {
       unsubFriendAccepted();
       unsubFriendUpdate();
     };
-  }, [token, initialMode]);
+  }, [token, initialMode, callPartnerId]);
 
   const handleStartQueue = (m: 'voice' | 'text' | 'mystery') => {
     setStatus('searching');
+    setMode(m);
     socketClient.joinQueue(m, {
       nativeLanguage,
       targetLanguages,
@@ -442,13 +469,14 @@ function MatchPageContent() {
       mood,
       intention,
       countryPreference,
+      preferredCountry,
       oneQuestionAnswer,
     });
   };
 
   const handleNextMatch = () => {
     const state = useCallStore.getState();
-    if (state.peer) {
+    if (state.peer?.accountId) {
       saveLocalCallHistoryItem({
         id: state.matchId || `call_${Date.now()}`,
         conversationId: state.matchId || `call_${Date.now()}`,
@@ -456,7 +484,7 @@ function MatchPageContent() {
         durationSeconds: state.callDuration || 0,
         createdAt: new Date().toISOString(),
         partner: {
-          id: state.peer.id,
+          id: state.peer.accountId,
           username: state.peer.username,
           avatarId: state.peer.avatarId || state.peer.username,
           countryCode: state.peer.countryCode,
@@ -481,13 +509,14 @@ function MatchPageContent() {
       mood,
       intention,
       countryPreference,
+      preferredCountry,
       oneQuestionAnswer,
     });
   };
 
   const handleLeaveCall = () => {
     const state = useCallStore.getState();
-    if (state.peer) {
+    if (state.peer?.accountId) {
       saveLocalCallHistoryItem({
         id: state.matchId || `call_${Date.now()}`,
         conversationId: state.matchId || `call_${Date.now()}`,
@@ -495,7 +524,7 @@ function MatchPageContent() {
         durationSeconds: state.callDuration || 0,
         createdAt: new Date().toISOString(),
         partner: {
-          id: state.peer.id,
+          id: state.peer.accountId,
           username: state.peer.username,
           avatarId: state.peer.avatarId || state.peer.username,
           countryCode: state.peer.countryCode,
@@ -509,7 +538,7 @@ function MatchPageContent() {
     }
     sounds.playEndCall();
     webrtcEngine.cleanup();
-    socketClient.send('call:end', {});
+    socketClient.send('call:end', { roomName: state.roomName });
     socketClient.leaveQueue();
     updateFriendRequested(false);
     resetGame();
@@ -522,7 +551,8 @@ function MatchPageContent() {
     sounds.playEndCall();
     webrtcEngine.cleanup();
     if (callPartnerId) {
-      socketClient.cancelDirectCall(callPartnerId);
+      socketClient.cancelDirectCall(callPartnerId, outgoingCallId.current);
+      outgoingCallId.current = undefined;
     }
     socketClient.leaveQueue();
     resetGame();
@@ -536,7 +566,7 @@ function MatchPageContent() {
     if (!content.trim()) return;
     const trimmed = content.trim();
     const tempId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const myId = user?.id || 'me';
+    const myId = selfId || user?.id || 'me';
     addMessage({
       id: tempId,
       senderId: myId,
@@ -583,7 +613,8 @@ function MatchPageContent() {
           );
           setTimeout(() => setScreenShareToast(null), 6000);
         } else {
-          console.warn('[ScreenShare] Error or dismissed:', err);
+          setScreenShareToast(err.message || 'Screen sharing could not start.');
+          setTimeout(() => setScreenShareToast(null), 6000);
         }
       }
     }
@@ -594,12 +625,12 @@ function MatchPageContent() {
   };
 
   const handleSendFriendRequest = () => {
-    if (peer) {
-      socketClient.sendFriendRequest(peer.id);
+    if (peer?.accountId && (mode !== "mystery" || selfMysteryLevel >= 3)) {
+      socketClient.sendFriendRequest(peer.accountId);
       saveLocalFriend({
-        id: `friend_${peer.id}`,
+        id: `friend_${peer.accountId}`,
         friend: {
-          id: peer.id,
+          id: peer.accountId,
           username: peer.username,
           avatarId: peer.avatarId || peer.username,
           countryCode: peer.countryCode,
@@ -728,7 +759,7 @@ function MatchPageContent() {
             <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-gradient-to-tr from-primary to-secondary p-1 shadow-2xl mb-4 relative">
               <div className="w-full h-full rounded-full bg-background overflow-hidden flex items-center justify-center">
                 <img
-                  src={getDicebearAvatarUrl(directPartnerName)}
+                  src={getAvatarUrl(directPartnerName)}
                   alt="Partner Avatar"
                   className="w-full h-full object-cover bg-slate-900"
                 />
@@ -951,7 +982,7 @@ function MatchPageContent() {
             </button>
             <ChatPanel
               messages={messages}
-              currentUserId={user?.id || 'me'}
+              currentUserId={selfId || user?.id || 'me'}
               peerUsername={peer?.username || 'Peer'}
               peerId={peer?.id || 'peer'}
               peerAvatarId={peer?.avatarId || peer?.username}
@@ -1039,10 +1070,17 @@ function MatchPageContent() {
             <span>Next</span>
           </button>
 
+          {mode === 'mystery' && selfMysteryLevel < 3 && (
+            <button type="button" onClick={handleRequestReveal}
+              className="shrink-0 rounded-xl border border-white/20 px-2 py-2 text-xs text-white">
+              {selfMysteryLevel === 1 ? 'Share interests' : 'Reveal profile'}
+            </button>
+          )}
+
           {/* Add Friend Button */}
           <button
             onClick={handleSendFriendRequest}
-            disabled={friendRequested}
+            disabled={friendRequested || !peer?.accountId || (mode === "mystery" && selfMysteryLevel < 3)}
             className={`w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl shrink-0 flex items-center justify-center transition-all active:scale-95 ${
               friendRequested
                 ? 'bg-transparent text-emerald-300 border border-emerald-400'
@@ -1115,7 +1153,7 @@ function MatchPageContent() {
 
       {/* Synchronized Multiplayer Game Modal */}
       <GameOverlay
-        currentUserId={user?.id || ''}
+        currentUserId={selfId || user?.id || ''}
         peerName={peer?.username || 'Partner'}
         isInitiator={isInitiator ?? true}
         onSendAction={(actionType, gameType, data) =>
@@ -1152,6 +1190,11 @@ function MatchPageContent() {
       )}
 
       {/* Microphone Permission Required Banner - Responsive Mobile Centered */}
+      {connectionError && (
+        <p role="status" className="fixed bottom-24 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-xl border border-white/20 bg-neutral-950 px-4 py-3 text-sm text-white">
+          {connectionError}
+        </p>
+      )}
       {micPermissionDenied && (
         <div className="fixed top-16 sm:top-20 left-0 right-0 mx-auto z-50 w-[calc(100%-2rem)] max-w-md px-4 py-3 rounded-2xl bg-neutral-950/95 backdrop-blur-2xl border border-rose-500/50 text-white text-xs font-medium shadow-2xl flex items-center gap-3 animate-fade-in">
           <MicOff className="w-4 h-4 text-rose-400 shrink-0" />

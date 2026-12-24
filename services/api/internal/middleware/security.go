@@ -48,14 +48,21 @@ type IPRateLimiter struct {
 	rate     int           // tokens per interval
 	interval time.Duration // refill window
 	capacity int           // max burst
+	proxies  []*net.IPNet
 }
 
-func NewIPRateLimiter(rate int, interval time.Duration) *IPRateLimiter {
+func NewIPRateLimiter(rate int, interval time.Duration, trustedProxyCIDRs string) *IPRateLimiter {
 	limiter := &IPRateLimiter{
 		clients:  make(map[string]*clientRate),
 		rate:     rate,
 		interval: interval,
 		capacity: rate,
+	}
+
+	for _, cidr := range strings.Split(trustedProxyCIDRs, ",") {
+		if _, network, err := net.ParseCIDR(strings.TrimSpace(cidr)); err == nil {
+			limiter.proxies = append(limiter.proxies, network)
+		}
 	}
 
 	// Periodic cleanup of stale client IPs every 5 minutes
@@ -78,7 +85,7 @@ func NewIPRateLimiter(rate int, interval time.Duration) *IPRateLimiter {
 
 func (lim *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := extractIP(r)
+		ip := lim.extractIP(r)
 
 		lim.mu.Lock()
 		cr, exists := lim.clients[ip]
@@ -116,36 +123,21 @@ func (lim *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-func isTrustedProxy(host string) bool {
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
-}
-
-func extractIP(r *http.Request) string {
-	directHost, _, err := net.SplitHostPort(r.RemoteAddr)
+func (lim *IPRateLimiter) extractIP(r *http.Request) string {
+	direct, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		directHost = strings.TrimSpace(r.RemoteAddr)
+		direct = r.RemoteAddr
 	}
-
-	// Only trust forwarding headers if the direct connecting peer is a trusted local/private proxy
-	if isTrustedProxy(directHost) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			clientIP := strings.TrimSpace(parts[0])
-			if clientIP != "" {
-				return clientIP
-			}
-		}
-		if xri := r.Header.Get("X-Real-IP"); xri != "" {
-			clientIP := strings.TrimSpace(xri)
-			if clientIP != "" {
-				return clientIP
+	peer := net.ParseIP(direct)
+	for _, network := range lim.proxies {
+		if network.Contains(peer) {
+			forwarded := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+			// The trusted ingress appends its direct client as the last hop.
+			client := net.ParseIP(strings.TrimSpace(forwarded[len(forwarded)-1]))
+			if client != nil {
+				return client.String()
 			}
 		}
 	}
-
-	return directHost
+	return direct
 }

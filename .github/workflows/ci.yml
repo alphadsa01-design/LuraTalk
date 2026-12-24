@@ -17,7 +17,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: services/api/go.mod
           cache-dependency-path: services/api/go.sum
 
       - name: Verify Go Format & Vet
@@ -45,19 +45,18 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
-          cache-dependency-path: apps/web/package.json
+          cache-dependency-path: package-lock.json
 
       - name: Install Frontend Dependencies
-        run: |
-          cd apps/web
-          npm install
+        run: npm ci
+
+      - name: Test WebSocket client
+        run: node --experimental-strip-types --test tests/socket.test.mjs
 
       - name: Build Next.js Production Bundle
-        run: |
-          cd apps/web
-          npm run build
+        run: npm run build
 
   docker-lint:
     name: Docker Configuration Validation
@@ -69,4 +68,4 @@ jobs:
       - name: Validate Docker Compose Config
         run: |
           cd infra/docker
-          docker compose config
+          POSTGRES_PASSWORD=ci-placeholder JWT_SECRET=ci-placeholder ADMIN_API_KEY=ci-placeholder LIVEKIT_API_SECRET=ci-placeholder docker compose config --quiet

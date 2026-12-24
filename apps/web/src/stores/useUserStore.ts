@@ -11,8 +11,18 @@ export interface AvatarPreset {
   gradient: string;
 }
 
-export const getDicebearAvatarUrl = (seed: string) => {
-  return `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(seed || 'Aura')}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf`;
+export const getAvatarUrl = (seed: string) => {
+  let hash = 0;
+  for (const char of seed || 'Aura') hash = (Math.imul(hash, 31) + char.codePointAt(0)!) >>> 0;
+  const hue = hash % 360;
+  const hair = (hash >>> 8) % 3;
+  const hairstyle = [
+    '<path d="M23 51C18 18 73 12 77 49L67 44Q48 48 36 34L29 52Z"/>',
+    '<path d="M22 55V42a28 28 0 1 1 56 0v12H66V39Q39 48 35 35L30 54Z"/>',
+    '<path d="M23 48c-1-20 7-29 27-29s28 9 27 29L64 38 51 43 39 35Z"/>',
+  ][hair];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="hsl(${hue},55%,80%)"/><path d="M13 100a37 26 0 0 1 74 0" fill="hsl(${(hue + 36) % 360},45%,40%)"/><ellipse cx="50" cy="52" rx="24" ry="28" fill="#e8b38e"/><g fill="#302741">${hairstyle}<circle cx="41" cy="55" r="2.3"/><circle cx="59" cy="55" r="2.3"/></g><path d="M44 65q6 6 12 0" fill="none" stroke="#814d54" stroke-width="2.5" stroke-linecap="round"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 };
 
 export const AVATAR_PRESETS: AvatarPreset[] = [

@@ -32,10 +32,10 @@ type Claims struct {
 }
 
 type AuthResponse struct {
-	Token        string             `json:"token"`
-	SessionToken string             `json:"sessionToken"`
-	User         models.User        `json:"user"`
-	ExpiresAt    time.Time          `json:"expiresAt"`
+	Token        string      `json:"token"`
+	SessionToken string      `json:"sessionToken"`
+	User         models.User `json:"user"`
+	ExpiresAt    time.Time   `json:"expiresAt"`
 }
 
 func GenerateRandomUsername() string {
@@ -116,11 +116,9 @@ func GenerateJWT(cfg *config.Config, userID, username string, isAnonymous bool, 
 
 func ValidateJWT(cfg *config.Config, tokenStr string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
 		return []byte(cfg.JWTSecret), nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithIssuer("auravoice-auth"), jwt.WithExpirationRequired())
 
 	if err != nil {
 		return nil, err
@@ -175,34 +173,6 @@ func GetUserByID(userID uuid.UUID) (*models.User, error) {
 	if err := database.DB.First(&user, "id = ?", userID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
-		}
-		return nil, err
-	}
-	return &user, nil
-}
-
-func EnsureUserExists(userID uuid.UUID, username string, isAnonymous bool) (*models.User, error) {
-	var user models.User
-	if err := database.DB.First(&user, "id = ?", userID).Error; err == nil {
-		return &user, nil
-	}
-
-	if username == "" {
-		username = fmt.Sprintf("User%s", userID.String()[:4])
-	}
-
-	user = models.User{
-		ID:          userID,
-		Username:    username,
-		AvatarID:    "avatar-1",
-		IsAnonymous: isAnonymous,
-		TrustScore:  100,
-		CreatedAt:   time.Now().UTC(),
-		UpdatedAt:   time.Now().UTC(),
-	}
-	if err := database.DB.Create(&user).Error; err != nil {
-		if err2 := database.DB.First(&user, "id = ?", userID).Error; err2 == nil {
-			return &user, nil
 		}
 		return nil, err
 	}

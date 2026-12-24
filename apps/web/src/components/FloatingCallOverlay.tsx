@@ -39,8 +39,9 @@ export default function FloatingCallOverlay() {
 
   // Global listener for peer disconnecting or hanging up while user is outside /match
   React.useEffect(() => {
-    const handlePeerDisconnect = () => {
-      if (useCallStore.getState().status === 'matched') {
+    const handlePeerDisconnect = (data: { roomName?: string }) => {
+      if (!isMatchPage && useCallStore.getState().status === 'matched' &&
+        (!data.roomName || useCallStore.getState().roomName === data.roomName)) {
         webrtcEngine.cleanup();
         resetCall();
         useCallStore.getState().setStatus('idle');
@@ -56,7 +57,7 @@ export default function FloatingCallOverlay() {
       unsubCallEnded();
       unsubHungUp();
     };
-  }, [resetCall]);
+  }, [resetCall, isMatchPage]);
 
   const formatDuration = (secs: number) => {
     const mins = Math.floor(secs / 60);
@@ -66,14 +67,14 @@ export default function FloatingCallOverlay() {
 
   const handleEndCall = () => {
     webrtcEngine.cleanup();
-    socketClient.send('call:end', {});
+    socketClient.send('call:end', { roomName: useCallStore.getState().roomName });
     socketClient.leaveQueue();
     resetCall();
     useCallStore.getState().setStatus('idle');
   };
 
   const handleExpandCall = () => {
-    router.push('/match?mode=voice');
+    router.push(`/match?mode=${useCallStore.getState().mode}`);
   };
 
   return (

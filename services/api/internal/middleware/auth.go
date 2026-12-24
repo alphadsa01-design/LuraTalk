@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
 	"strings"
 
@@ -44,7 +45,7 @@ func AuthMiddleware(cfg *config.Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			user, err := auth.EnsureUserExists(userUUID, claims.Username, claims.IsAnonymous)
+			user, err := auth.GetUserByID(userUUID)
 			if err != nil || user == nil {
 				http.Error(w, "Unauthorized: user account error", http.StatusUnauthorized)
 				return
@@ -95,7 +96,7 @@ func AdminAuthMiddleware(cfg *config.Config) func(http.Handler) http.Handler {
 				}
 			}
 
-			if adminKey == "" || adminKey != cfg.AdminAPIKey {
+			if adminKey == "" || cfg.AdminAPIKey == "" || subtle.ConstantTimeCompare([]byte(adminKey), []byte(cfg.AdminAPIKey)) != 1 {
 				http.Error(w, "Unauthorized: invalid or missing admin credentials", http.StatusUnauthorized)
 				return
 			}

@@ -2,7 +2,7 @@
 
 import { socketClient } from '@/lib/socket';
 import { useCallStore } from '@/stores/useCallStore';
-import { Room, RoomEvent, RemoteTrack, Track, RemoteParticipant, LocalAudioTrack } from 'livekit-client';
+import type { Room, RemoteTrack } from 'livekit-client';
 
 export interface WebRTCVoiceOptions {
   isInitiator?: boolean;
@@ -47,6 +47,8 @@ class LuraWebRTCEngine {
   private pendingOffer: any = null;
   private isSettingRemote: boolean = false;
   private isCalling: boolean = false;
+  private roomName: string | null = null;
+  private callGeneration = 0;
   private currentAnalyzedStreamId: string | null = null;
 
   // Mobile Background Keep-Alive & Wake Lock State
@@ -165,27 +167,6 @@ class LuraWebRTCEngine {
     return this.remoteAudio;
   }
 
-  public async warmupMicrophone(): Promise<MediaStream | null> {
-    if (this.localStream && this.localStream.active) {
-      return this.localStream;
-    }
-    try {
-      this.localStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-        video: false,
-      });
-      return this.localStream;
-    } catch (err) {
-      console.warn('Microphone pre-warm skipped or permission denied', err);
-      return null;
-    }
-  }
-
   public setSpeakingCallbacks(
     onSpeakingChange?: (isSpeaking: boolean) => void,
     onPeerSpeakingChange?: (isPeerSpeaking: boolean) => void
@@ -197,6 +178,8 @@ class LuraWebRTCEngine {
   public async startCall(options: WebRTCVoiceOptions) {
     this.cleanup();
     this.isCalling = true;
+    this.roomName = options.roomName ?? null;
+    const generation = this.callGeneration;
     this.iceCandidatesQueue = [];
     this.pendingOffer = null;
 
@@ -231,30 +214,25 @@ class LuraWebRTCEngine {
       }
     }
 
-    // Strategy 1: Attempt LiveKit SFU ONLY if a valid, live remote LiveKit host is provided
-    const isLiveKitAvailable =
-      Boolean(options.livekitToken && options.livekitUrl) &&
-      !options.livekitUrl?.includes('localhost') &&
-      !options.livekitUrl?.includes('example.com') &&
-      !options.livekitUrl?.includes('127.0.0.1');
-
-    if (isLiveKitAvailable) {
+    if (options.livekitToken && options.livekitUrl) {
       try {
-        const success = await this.connectLiveKitSFU(options);
-        if (success) {
-          this.isUsingLiveKit = true;
-          return;
+        await this.connectLiveKitSFU(options);
+        if (generation === this.callGeneration) this.isUsingLiveKit = true;
+      } catch (error) {
+        if (generation === this.callGeneration) {
+          this.cleanup();
+          options.onError?.(error instanceof Error ? error : new Error('Media connection failed'));
         }
-      } catch (err) {
-        console.warn('[VoiceEngine] LiveKit SFU failed, falling back to TURN P2P WebRTC:', err);
       }
+      return;
     }
-
-    // Strategy 2: Enterprise P2P WebRTC with Google STUN (sub-50ms connection)
     await this.connectP2PWebRTC(options);
   }
 
   private async connectLiveKitSFU(options: WebRTCVoiceOptions): Promise<boolean> {
+    const generation = this.callGeneration;
+    const { Room, RoomEvent, Track } = await import('livekit-client');
+    if (generation !== this.callGeneration) return false;
     const room = new Room({
       adaptiveStream: true,
       dynacast: true,
@@ -282,15 +260,22 @@ class LuraWebRTCEngine {
         if (this.remoteAudio.srcObject instanceof MediaStream) {
           this.setupRemoteAudioAnalysis(this.remoteAudio.srcObject);
         }
-      } else if (track.kind === Track.Kind.Video) {
+      } else if (track.source === Track.Source.ScreenShare) {
         const stream = new MediaStream([track.mediaStreamTrack]);
         useCallStore.getState().setRemoteScreenSharing(true, stream);
       }
     });
 
     room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
-      if (track.kind === Track.Kind.Video) {
+      if (track.source === Track.Source.ScreenShare) {
         useCallStore.getState().setRemoteScreenSharing(false, null);
+      }
+    });
+
+    room.on(RoomEvent.LocalTrackUnpublished, (publication) => {
+      if (this.livekitRoom === room && publication.source === Track.Source.ScreenShare) {
+        this.localScreenStream = null;
+        useCallStore.getState().setLocalScreenSharing(false, null);
       }
     });
 
@@ -302,14 +287,25 @@ class LuraWebRTCEngine {
       if (this.onPeerSpeakingChange) this.onPeerSpeakingChange(isRemoteSpeaking);
     });
 
-    // Try connecting with a 2.5-second timeout so fallback to TURN P2P WebRTC is fast & seamless
-    const connectPromise = room.connect(options.livekitUrl!, options.livekitToken!);
-    const timeoutPromise = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error('LiveKit connect timeout')), 2500)
-    );
-    await Promise.race([connectPromise, timeoutPromise]);
-
-    await room.localParticipant.setMicrophoneEnabled(!this.isMuted);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        room.connect(options.livekitUrl!, options.livekitToken!),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Media connection timed out')), 10000);
+        }),
+      ]);
+      if (this.livekitRoom !== room) {
+        await room.disconnect();
+        return false;
+      }
+      await room.localParticipant.setMicrophoneEnabled(!this.isMuted);
+    } catch (error) {
+      await room.disconnect().catch(() => {});
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
 
     // Attach disconnect listeners for room and remote participants
     room.on(RoomEvent.Disconnected, () => {
@@ -331,13 +327,14 @@ class LuraWebRTCEngine {
     this.isUsingLiveKit = false;
     this.ensureRemoteAudioElement();
 
+    const generation = this.callGeneration;
     this.unsubSignal = socketClient.on('webrtc:signal', async (payload: any) => {
-      await this.handleIncomingSignal(payload, !!options.isInitiator);
+      if (payload.roomName === this.roomName) await this.handleIncomingSignal(payload, !!options.isInitiator);
     });
 
     try {
       if (!this.localStream || !this.localStream.active) {
-        this.localStream = await navigator.mediaDevices.getUserMedia({
+        const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
@@ -347,26 +344,15 @@ class LuraWebRTCEngine {
           },
           video: false,
         });
+        if (generation !== this.callGeneration) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        this.localStream = stream;
       }
 
-      // Multi-Region High-Availability STUN Cluster + Dynamic TURN Support
-      const iceServers: RTCIceServer[] = [
-        { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302', 'stun:stun3.l.google.com:19302', 'stun:stun4.l.google.com:19302'] },
-        { urls: 'stun:global.stun.twilio.com:3478' },
-        { urls: 'stun:stun.cloudflare.com:3478' },
-        { urls: 'stun:stun.nextcloud.com:443' },
-      ];
-
-      const turnUrl = process.env.NEXT_PUBLIC_TURN_URL;
-      const turnUser = process.env.NEXT_PUBLIC_TURN_USERNAME;
-      const turnPass = process.env.NEXT_PUBLIC_TURN_CREDENTIAL;
-      if (turnUrl) {
-        iceServers.push({
-          urls: turnUrl.split(',').map((u) => u.trim()),
-          ...(turnUser && turnPass ? { username: turnUser, credential: turnPass } : {}),
-        });
-      }
-
+      const stunUrl = process.env.NEXT_PUBLIC_STUN_SERVER;
+      const iceServers: RTCIceServer[] = stunUrl ? [{ urls: stunUrl }] : [];
       this.pc = new RTCPeerConnection({
         iceServers,
         iceCandidatePoolSize: 8,
@@ -445,7 +431,7 @@ class LuraWebRTCEngine {
 
       this.pc.onicecandidate = (event) => {
         if (event.candidate) {
-          socketClient.send('webrtc:signal', {
+          this.sendSignal({
             type: 'candidate',
             candidate: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate,
           });
@@ -485,7 +471,7 @@ class LuraWebRTCEngine {
           offer.sdp = this.optimizeOpusSdp(offer.sdp);
         }
         await this.pc.setLocalDescription(offer);
-        socketClient.send('webrtc:signal', {
+        this.sendSignal({
           type: 'offer',
           offer: offer,
         });
@@ -608,6 +594,10 @@ class LuraWebRTCEngine {
     }
   }
 
+  private sendSignal(payload: Record<string, unknown>) {
+    if (this.roomName) socketClient.send('webrtc:signal', { ...payload, roomName: this.roomName });
+  }
+
   private async handleIncomingSignal(payload: any, isInitiator: boolean) {
     if (!payload || !payload.type) return;
 
@@ -678,7 +668,7 @@ class LuraWebRTCEngine {
           useCallStore.getState().setRemoteScreenSharing(true, vStream);
         }
 
-        socketClient.send('webrtc:signal', {
+        this.sendSignal({
           type: 'answer',
           answer: answer,
         });
@@ -735,12 +725,18 @@ class LuraWebRTCEngine {
       throw new Error('UNSUPPORTED_BROWSER');
     }
 
+    if (!this.isActive()) throw new Error('Connect to a voice call before sharing your screen.');
+    const generation = this.callGeneration;
     try {
-      // LiveKit SFU Path
-      if (this.isUsingLiveKit && this.livekitRoom) {
-        await this.livekitRoom.localParticipant.setScreenShareEnabled(true, { audio: false });
-        const tracks = Array.from(this.livekitRoom.localParticipant.videoTrackPublications.values());
-        const screenPub = tracks.find((p) => p.source === Track.Source.ScreenShare);
+      const room = this.livekitRoom;
+      if (this.isUsingLiveKit && room) {
+        await room.localParticipant.setScreenShareEnabled(true, { audio: false });
+        if (this.livekitRoom !== room) {
+          await room.localParticipant.setScreenShareEnabled(false);
+          return null;
+        }
+        const tracks = Array.from(room.localParticipant.videoTrackPublications.values());
+        const screenPub = tracks.find((p) => p.source === "screen_share");
         if (screenPub && screenPub.track) {
           const stream = new MediaStream([screenPub.track.mediaStreamTrack]);
           this.localScreenStream = stream;
@@ -843,7 +839,7 @@ class LuraWebRTCEngine {
               offer.sdp = this.prioritizeUniversalVideoCodecsAndOptimizeSdp(offer.sdp);
             }
             await this.pc.setLocalDescription(offer);
-            socketClient.send('webrtc:signal', {
+            this.sendSignal({
               type: 'offer',
               offer: offer,
             });
@@ -851,7 +847,7 @@ class LuraWebRTCEngine {
             console.warn('[WebRTC] Renegotiation offer error', e);
           }
         }
-        socketClient.send('webrtc:signal', { type: 'screen:start' });
+        this.sendSignal({ type: 'screen:start' });
       }
 
       return stream;
@@ -870,11 +866,7 @@ class LuraWebRTCEngine {
   public async stopScreenShare() {
     // 1. Immediately reset store state on self for 0ms transition
     useCallStore.getState().setLocalScreenSharing(false, null);
-    useCallStore.getState().setRemoteScreenSharing(false, null);
-    this.remoteVideoStream = null;
-
-    // 2. Broadcast screen:stop to peer immediately via WebSocket
-    socketClient.send('webrtc:signal', { type: 'screen:stop' });
+    if (!this.isUsingLiveKit) this.sendSignal({ type: 'screen:stop' });
 
     // 3. Stop local screen capture tracks
     if (this.localScreenStream) {
@@ -905,7 +897,7 @@ class LuraWebRTCEngine {
             offer.sdp = this.optimizeOpusSdp(offer.sdp);
           }
           await this.pc.setLocalDescription(offer);
-          socketClient.send('webrtc:signal', {
+          this.sendSignal({
             type: 'offer',
             offer: offer,
           });
@@ -1117,6 +1109,8 @@ class LuraWebRTCEngine {
 
   public cleanup() {
     this.isCalling = false;
+    this.callGeneration++;
+    this.roomName = null;
     this.releaseWakeLock();
 
     if (this.silentAudio) {
@@ -1171,6 +1165,8 @@ class LuraWebRTCEngine {
       } catch {}
       this.remoteGainNode = null;
     }
+    this.localStream?.getTracks().forEach((track) => track.stop());
+    this.localStream = null;
     this.remoteStream = null;
     this.currentAnalyzedStreamId = null;
     this.iceCandidatesQueue = [];

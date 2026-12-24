@@ -11,7 +11,7 @@ import {
   CheckCheck,
 } from 'lucide-react';
 import { ChatMessage } from '@/stores/useCallStore';
-import { getDicebearAvatarUrl } from '@/stores/useUserStore';
+import { getAvatarUrl } from '@/stores/useUserStore';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface ChatPanelProps {
@@ -78,7 +78,7 @@ export default function ChatPanel({
         <div className="flex items-center gap-3">
           <div className="relative">
             <img
-              src={getDicebearAvatarUrl(peerAvatarId || peerUsername)}
+              src={getAvatarUrl(peerAvatarId || peerUsername)}
               alt={peerUsername}
               className="w-9 h-9 rounded-full bg-surfaceLight border border-white/20 object-cover shadow-sm"
             />

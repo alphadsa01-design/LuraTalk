@@ -1,39 +1,15 @@
-# AuraVoice Architecture & Engineering Design
+# AirTalk Architecture & Engineering Design
 
-AuraVoice is an ultra-low-latency, privacy-first random voice and text social platform built from the ground up to connect strangers through intelligent matchmaking, non-intrusive AI icebreakers, real-time translation, and interactive mini-games.
+The browser uses Next.js for the interface. Caddy proxies the web app, Go API, and self-hosted LiveKit signaling through one origin.
 
----
-
-## 1. High-Level Architecture
-
-```
-                               ┌────────────────────────┐
-                               │   Browser / Web App    │
-                               └───────────┬────────────┘
-                                           │
-                      ┌────────────────────┼────────────────────┐
-                      │ REST / WebSocket   │                    │ WebRTC Opus Audio
-                      ▼                    ▼                    ▼
-             ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐
-             │  Go REST API    │  │ Go WebSocket Hub│  │   LiveKit SFU   │
-             │ (Auth, Prefs)   │  │(Events, Games)  │  │ (Media Server)  │
-             └────────┬────────┘  └────────┬────────┘  └────────┬────────┘
-                      │                    │                    │
-                      ├────────────────────┤                    │
-                      ▼                    ▼                    │
-             ┌─────────────────┐  ┌─────────────────┐           │
-             │   PostgreSQL    │  │   Redis 7+      │           │
-             │(Persistent Data)│  │(Queues/Presence)│           │
-             └─────────────────┘  └─────────────────┘           │
-                      │                    │                    │
-                      └────────────────────┴────────────────────┘
+```text
+Browser ── HTTPS / WSS ── Caddy ── Next.js
+                           ├────── Go HTTP API and WebSocket hub ── PostgreSQL
+                           └────── LiveKit signaling
+Browser ── WebRTC media ────────── LiveKit SFU
 ```
 
-### Media vs Signaling Separation
-- **Signaling Layer (Go + WebSockets)**: Handles authentication, matchmaking queue tickets, in-call chat, typing indicators, progressive mystery reveal level transitions, mini-game states, moderation reports, and presence.
-- **Media Layer (LiveKit SFU)**: Real-time Opus WebRTC audio routing. No raw audio traffic touches the application server, guaranteeing scalability and minimal jitter.
-
----
+The Go process holds presence, room membership, pending invites, recent matches, and the queue. The database stores accounts, moderation data, conversations, and history preferences. One Go instance coordinates a deployment. Eight workers handle matched-pair notifications and persistence. The client loads the LiveKit library only when starting a media call.
 
 ## 2. Matchmaking Algorithm Math
 
@@ -64,18 +40,12 @@ $$Score(A, B) = W_{lang} \cdot C_{language} + W_{int} \cdot C_{interest} + W_{in
 
 ## 3. Mystery Match Progression
 
-1. **Stage 1 (Stranger)**: Only anonymous generated pseudonym (e.g. *CosmicVoyager042*) and current mood are exposed.
-2. **Stage 2 (Common Ground)**: Once conversation begins, either user can trigger "Reveal Interests" unlocking mutual hobby tags.
-3. **Stage 3 (Full Profile & Friend)**: Mutual friend request unlocks profile bio, online presence, and permanent reconnect ability.
+1. The server assigns a room-scoped alias and displays the participant as Stranger.
+2. A participant can choose to share their common interests.
+3. A participant can choose to reveal their username, account ID, avatar, and available profile fields. The alias stays stable for chat and games.
 
----
+The other participant's server history becomes visible when the partner reveals their identity. History deletion hides a row for its owner and preserves the participation record.
 
-## 4. Trust & Safety Scoring Engine
+## 4. Abuse prevention
 
-- Internal score (0–100) per user:
-  - Rapid skip penalty (< 10s): $-5$ pts.
-  - Report received: $-20$ pts.
-  - Successful conversation (> 5 min): $+5$ pts.
-  - Mutual friend add: $+5$ pts.
-- Score $< 40$: Low priority queue isolation.
-- Score $< 20$: Automatic account suspension and session invalidation.
+The API verifies session and ban state against the database on new connections. WebSocket messages are bounded, checked against current room or invite state, and subject to rate limits. A successful moderation ban updates the account and closes its WebSocket. Blocks persist in PostgreSQL and are loaded into the matchmaking process at startup.

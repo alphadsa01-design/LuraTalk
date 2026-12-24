@@ -15,6 +15,7 @@ export interface ChatMessage {
 
 export interface PeerProfile {
   id: string;
+  accountId?: string;
   username: string;
   avatarId: string;
   countryCode?: string;
@@ -29,6 +30,8 @@ export interface CallState {
   status: CallStatus;
   mode: 'voice' | 'text' | 'mystery';
   matchId: string | null;
+  selfId: string | null;
+  selfMysteryLevel: number;
   roomName: string | null;
   peer: PeerProfile | null;
   isInitiator: boolean;
@@ -65,7 +68,7 @@ export interface CallState {
   incrementDuration: () => void;
   addMessage: (msg: ChatMessage) => void;
   setPeerTyping: (typing: boolean) => void;
-  updateMysteryLevel: (level: number) => void;
+  updatePeerProfile: (peer: PeerProfile) => void;
   setIcebreaker: (suggestion: string) => void;
   setLocalScreenSharing: (sharing: boolean, stream?: MediaStream | null) => void;
   setRemoteScreenSharing: (sharing: boolean, stream?: MediaStream | null) => void;
@@ -76,6 +79,8 @@ export const useCallStore = create<CallState>((set) => ({
   status: 'idle',
   mode: 'voice',
   matchId: null,
+  selfId: null,
+  selfMysteryLevel: 1,
   roomName: null,
   peer: null,
   isInitiator: false,
@@ -106,6 +111,9 @@ export const useCallStore = create<CallState>((set) => ({
   setMatchFound: (data) =>
     set({
       status: 'matched',
+      mode: data.mode || 'voice',
+      selfId: data.selfId || null,
+      selfMysteryLevel: 1,
       matchId: data.matchId,
       roomName: data.roomName,
       peer: data.peer,
@@ -136,10 +144,8 @@ export const useCallStore = create<CallState>((set) => ({
       return { messages: [...state.messages, msg] };
     }),
   setPeerTyping: (typing) => set({ isPeerTyping: typing }),
-  updateMysteryLevel: (level) =>
-    set((state) => ({
-      peer: state.peer ? { ...state.peer, mysteryLevel: level } : null,
-    })),
+  updatePeerProfile: (peer) =>
+    set((state) => ({ peer: state.peer?.id === peer.id ? { ...state.peer, ...peer } : state.peer })),
   setIcebreaker: (suggestion) => set({ icebreakerSuggestion: suggestion }),
   setLocalScreenSharing: (sharing, stream = null) =>
     set((state) => ({
@@ -159,6 +165,8 @@ export const useCallStore = create<CallState>((set) => ({
     set({
       status: 'idle',
       matchId: null,
+  selfId: null,
+  selfMysteryLevel: 1,
       roomName: null,
       peer: null,
       livekitToken: null,

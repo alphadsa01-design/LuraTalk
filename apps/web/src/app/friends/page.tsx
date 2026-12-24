@@ -12,7 +12,7 @@ import {
   saveLocalMemory,
   deleteLocalMemory,
 } from '@/lib/storage';
-import { useUserStore, getDicebearAvatarUrl } from '@/stores/useUserStore';
+import { useUserStore, getAvatarUrl } from '@/stores/useUserStore';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 
@@ -297,7 +297,7 @@ export default function FriendsPage() {
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-full bg-surfaceLight border border-white/15 overflow-hidden flex items-center justify-center">
                     <img
-                      src={getDicebearAvatarUrl(req.friend.avatarId || req.friend.username)}
+                      src={getAvatarUrl(req.friend.avatarId || req.friend.username)}
                       alt={req.friend.username}
                       className="w-full h-full object-cover"
                     />
@@ -400,7 +400,7 @@ export default function FriendsPage() {
                     <div className="relative">
                       <div className="w-10 h-10 rounded-full bg-surfaceLight border border-white/15 overflow-hidden flex items-center justify-center shadow-inner">
                         <img
-                          src={getDicebearAvatarUrl(item.friend.avatarId || item.friend.username)}
+                          src={getAvatarUrl(item.friend.avatarId || item.friend.username)}
                           alt={item.friend.username}
                           className="w-full h-full object-cover"
                         />
@@ -454,7 +454,7 @@ export default function FriendsPage() {
                 <div key={req.id} className="flex items-center justify-between p-2.5 rounded-xl bg-surfaceLight/40 border border-white/5 text-xs text-gray-400">
                   <div className="flex items-center gap-2">
                     <div className="w-6 h-6 rounded-full overflow-hidden bg-surfaceLight">
-                      <img src={getDicebearAvatarUrl(req.friend.avatarId || req.friend.username)} alt="" className="w-full h-full object-cover" />
+                      <img src={getAvatarUrl(req.friend.avatarId || req.friend.username)} alt="" className="w-full h-full object-cover" />
                     </div>
                     <span className="font-semibold text-gray-300">{req.friend.username}</span>
                   </div>
@@ -474,7 +474,7 @@ export default function FriendsPage() {
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded-full bg-surfaceLight border border-white/15 overflow-hidden flex items-center justify-center shadow-inner">
                     <img
-                      src={getDicebearAvatarUrl(selectedFriend.friend.avatarId || selectedFriend.friend.username)}
+                      src={getAvatarUrl(selectedFriend.friend.avatarId || selectedFriend.friend.username)}
                       alt={selectedFriend.friend.username}
                       className="w-full h-full object-cover"
                     />

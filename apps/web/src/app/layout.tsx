@@ -1,24 +1,19 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter } from 'next/font/google';
 import './globals.css';
 import Navbar from '@/components/Navbar';
 import FloatingCallOverlay from '@/components/FloatingCallOverlay';
 import IncomingCallOverlay from '@/components/IncomingCallOverlay';
 
-const inter = Inter({
-  subsets: ['latin'],
-  display: 'swap',
-  variable: '--font-inter',
-});
+const appOrigin = process.env.APP_ORIGIN || 'http://localhost:3000';
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://luratalk.vercel.app'),
+  metadataBase: new URL(appOrigin),
   title: {
     default: 'LuraTalk — Anonymous Voice Calls & Conversations with Strangers',
     template: '%s | LuraTalk',
   },
   description:
-    'Spontaneous, private 1-on-1 voice calls with strangers worldwide. 100% anonymous, sub-100ms ultra-low latency, no sign-ups or tracking required.',
+    'Spontaneous, private 1-on-1 voice calls with strangers worldwide. 100% anonymous, with no sign-up required.',
   keywords: [
     'anonymous voice chat',
     'talk to strangers',
@@ -31,11 +26,11 @@ export const metadata: Metadata = {
     'luratalk',
     'real-time voice communication',
   ],
-  authors: [{ name: 'LuraTalk Team', url: 'https://luratalk.vercel.app' }],
+  authors: [{ name: 'LuraTalk Team' }],
   creator: 'LuraTalk',
   publisher: 'LuraTalk',
   alternates: {
-    canonical: 'https://luratalk.vercel.app',
+    canonical: '/',
   },
   robots: {
     index: true,
@@ -51,8 +46,8 @@ export const metadata: Metadata = {
   openGraph: {
     title: 'LuraTalk — Anonymous Real-Time Voice Calls with Strangers',
     description:
-      'Spontaneous, private 1-on-1 voice calls with strangers worldwide. 100% anonymous, zero tracking, sub-100ms audio.',
-    url: 'https://luratalk.vercel.app',
+      'Spontaneous, private 1-on-1 voice calls with strangers worldwide. with no sign-up required.',
+    url: appOrigin,
     siteName: 'LuraTalk',
     type: 'website',
     locale: 'en_US',
@@ -83,7 +78,7 @@ const jsonLd = {
   '@context': 'https://schema.org',
   '@type': 'WebApplication',
   name: 'LuraTalk',
-  url: 'https://luratalk.vercel.app',
+  url: appOrigin,
   description:
     'Spontaneous, private 1-on-1 voice calls with strangers worldwide. 100% anonymous, no sign-ups or tracking required.',
   applicationCategory: 'CommunicationApplication',
@@ -96,7 +91,6 @@ const jsonLd = {
   featureList: [
     'Anonymous 1-on-1 Voice Calls',
     'Real-time WebRTC Audio',
-    'Sub-100ms Low Latency Matchmaking',
     'Zero Tracking & No Sign-up',
     'HD Opus Audio Quality',
   ],
@@ -114,14 +108,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`h-full w-full overflow-x-hidden ${inter.variable}`}>
+    <html lang="en" className={`h-full w-full overflow-x-hidden`}>
       <head>
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
       </head>
-      <body className={`min-h-full w-full overflow-x-hidden flex flex-col bg-background text-foreground selection:bg-white/20 selection:text-white antialiased font-sans ${inter.className}`}>
+      <body className={`min-h-full w-full overflow-x-hidden flex flex-col bg-background text-foreground selection:bg-white/20 selection:text-white antialiased font-sans`}>
         {/* Ambient Cosmic Glowing Background Lighting */}
         <div className="fixed inset-0 overflow-hidden pointer-events-none z-0">
           <div className="aura-orb bg-primary/20 w-[450px] sm:w-[650px] h-[450px] sm:h-[650px] -top-12 -left-20 sm:-left-36" />

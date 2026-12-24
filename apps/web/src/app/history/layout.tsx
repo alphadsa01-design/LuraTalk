@@ -4,7 +4,7 @@ export const metadata: Metadata = {
   title: 'Call History — LuraTalk',
   description: 'View your recent anonymous voice calls, call durations, and connections.',
   alternates: {
-    canonical: 'https://luratalk.vercel.app/history',
+    canonical: '/history',
   },
 };
 

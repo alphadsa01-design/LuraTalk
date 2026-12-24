@@ -1,7 +1,7 @@
 import { MetadataRoute } from 'next';
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const baseUrl = 'https://luratalk.vercel.app';
+  const baseUrl = (process.env.APP_ORIGIN || 'http://localhost:3000').replace(/\/+$/, '');
 
   return [
     {

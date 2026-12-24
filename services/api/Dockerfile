@@ -1,41 +1,16 @@
-# ==============================================================================
-# Multi-Stage Production Dockerfile for LuraTalk Go API (Render / Railway / GCP)
-# ==============================================================================
-
-FROM golang:1.24-alpine AS builder
-
+FROM golang:1.26.6-alpine AS builder
 WORKDIR /app
-
-# Install build dependencies
-RUN apk add --no-cache git ca-certificates tzdata
-
-# Cache Go modules
+RUN apk add --no-cache build-base ca-certificates
 COPY go.mod go.sum ./
 RUN go mod download
-
-# Copy source code
 COPY . .
+RUN CGO_ENABLED=1 go build -trimpath -ldflags="-w -s" -o /server ./cmd/server
 
-# Build statically linked binary
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-    -ldflags="-w -s" \
-    -o /app/bin/server ./cmd/server/main.go
-
-# ------------------------------------------------------------------------------
-# Minimal Scratch/Alpine Runtime Image
-# ------------------------------------------------------------------------------
-FROM alpine:3.20
-
+FROM alpine:3.22
+RUN apk add --no-cache ca-certificates tzdata && addgroup -S app && adduser -S app -G app
 WORKDIR /app
-
-# Add security certificates & timezone data
-RUN apk add --no-cache ca-certificates tzdata
-
-# Copy compiled binary from builder
-COPY --from=builder /app/bin/server /app/server
-
-# Expose default HTTP/WebSocket port
+COPY --from=builder /server /usr/local/bin/airtak
+RUN mkdir -p /app/data/uploads && chown -R app:app /app
+USER app
 EXPOSE 8080
-
-# Run binary
-CMD ["/app/server"]
+CMD ["airtak"]

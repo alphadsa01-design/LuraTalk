@@ -9,7 +9,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { socketClient } from '@/lib/socket';
-import { useUserStore, getDicebearAvatarUrl, AVATAR_PRESETS } from '@/stores/useUserStore';
+import { useUserStore, getAvatarUrl, AVATAR_PRESETS } from '@/stores/useUserStore';
 import { motion, AnimatePresence } from 'framer-motion';
 
 import { useCallStore } from '@/stores/useCallStore';
@@ -45,13 +45,13 @@ export default function IncomingCallOverlay() {
       setIncomingCall(payload);
       sounds.startIncomingRingtone();
       notifications.showIncomingCall(payload.callerName, () => {
-        handleAccept();
+        handleAccept(payload);
       });
     });
 
-    const unsubCancelled = socketClient.on('direct:call_cancelled', (payload: { callerId: string }) => {
+    const unsubCancelled = socketClient.on('direct:call_cancelled', (payload: { callId: string }) => {
       setIncomingCall((curr) => {
-        if (curr && curr.callerId === payload.callerId) {
+        if (curr && curr.callId === payload.callId) {
           sounds.stopIncomingRingtone();
           return null;
         }
@@ -60,8 +60,8 @@ export default function IncomingCallOverlay() {
     });
 
     const unsubMatch = socketClient.on('match:found', (payload: any) => {
+      setIncomingCall(null);
       sounds.stopIncomingRingtone();
-      sounds.playMatchFound();
       // If we received a match from an accepted incoming call while not on /match
       if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/match')) {
         useCallStore.getState().setMatchFound(payload);
@@ -85,40 +85,23 @@ export default function IncomingCallOverlay() {
     };
   }, [token, router]);
 
-  const handleAccept = () => {
+  function handleAccept(call: IncomingCallData) {
     sounds.stopIncomingRingtone();
-    if (!incomingCall) return;
-
-    // Immediately pre-populate call store and prewarm mic for instant connection
-    useCallStore.getState().setMatchFound({
-      matchId: incomingCall.callId,
-      roomName: incomingCall.roomName,
-      isInitiator: false,
-      peer: {
-        id: incomingCall.callerId,
-        username: incomingCall.callerName,
-        avatarId: incomingCall.callerAvatarId,
-        mysteryLevel: 3,
-      },
-    });
-
-    webrtcEngine.warmupMicrophone().catch(() => {});
-    socketClient.acceptDirectCall(incomingCall.callId, incomingCall.callerId, incomingCall.roomName);
+    socketClient.acceptDirectCall(call.callId);
     setIncomingCall(null);
-    router.push('/match?mode=voice&acceptedCall=1');
-  };
+  }
 
   const handleReject = () => {
     sounds.stopIncomingRingtone();
     if (!incomingCall) return;
-    socketClient.rejectDirectCall(incomingCall.callerId);
+    socketClient.rejectDirectCall(incomingCall.callId);
     setIncomingCall(null);
   };
 
   const handleBlock = () => {
     sounds.stopIncomingRingtone();
     if (!incomingCall) return;
-    socketClient.blockDirectCall(incomingCall.callerId);
+    socketClient.blockDirectCall(incomingCall.callId);
     setIncomingCall(null);
   };
 
@@ -144,7 +127,7 @@ export default function IncomingCallOverlay() {
                 <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-full bg-gradient-to-tr from-primary to-secondary p-0.5 shadow-lg flex items-center justify-center">
                   <div className="w-full h-full rounded-full bg-background/80 overflow-hidden flex items-center justify-center text-xl sm:text-2xl">
                     <img
-                      src={getDicebearAvatarUrl(incomingCall.callerName)}
+                      src={getAvatarUrl(incomingCall.callerName)}
                       alt="Caller Avatar"
                       className="w-full h-full object-cover"
                       onError={(e) => {
@@ -172,7 +155,7 @@ export default function IncomingCallOverlay() {
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {/* Accept Call */}
               <button
-                onClick={handleAccept}
+                onClick={() => handleAccept(incomingCall)}
                 className="flex items-center gap-1 px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl sm:rounded-2xl bg-transparent hover:bg-emerald-500/15 text-emerald-300 border-2 border-emerald-400 hover:border-emerald-300 font-bold text-xs active:scale-95 transition-all"
                 title="Accept Call"
               >

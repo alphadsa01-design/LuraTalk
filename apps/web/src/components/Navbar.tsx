@@ -21,7 +21,7 @@ import {
   Lock,
   History,
 } from 'lucide-react';
-import { useUserStore, AVATAR_PRESETS, getDicebearAvatarUrl } from '@/stores/useUserStore';
+import { useUserStore, AVATAR_PRESETS, getAvatarUrl } from '@/stores/useUserStore';
 import { getOrCreateAnonymousSession } from '@/lib/api';
 import { socketClient } from '@/lib/socket';
 import ProfileModal from '@/components/ProfileModal';
@@ -121,7 +121,7 @@ export default function Navbar() {
                 className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr ${currentAvatar.gradient} p-0.5 shadow-md group-hover:scale-105 transition-transform overflow-hidden`}
               >
                 <img
-                  src={getDicebearAvatarUrl(avatarSeed)}
+                  src={getAvatarUrl(avatarSeed)}
                   alt="Avatar"
                   className="w-full h-full object-cover rounded-[10px] bg-slate-900/40"
                 />
@@ -160,7 +160,7 @@ export default function Navbar() {
                       className={`w-11 h-11 rounded-xl bg-gradient-to-tr ${currentAvatar.gradient} p-0.5 shadow-md overflow-hidden shrink-0`}
                     >
                       <img
-                        src={getDicebearAvatarUrl(avatarSeed)}
+                        src={getAvatarUrl(avatarSeed)}
                         alt="Avatar"
                         className="w-full h-full object-cover rounded-[10px] bg-slate-900/50"
                       />

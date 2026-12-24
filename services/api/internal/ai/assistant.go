@@ -119,9 +119,9 @@ func (ae *AssistantEngine) GeneratePairIcebreakers(sharedInterests []string, int
 	return qA, qB
 }
 
-// TranslateMessage translates text content between languages (instant neural translation pipeline)
+// TranslateMessage translates supported phrases locally.
 func (ae *AssistantEngine) TranslateMessage(text, sourceLang, targetLang string) (string, error) {
-	if strings.EqualFold(sourceLang, targetLang) || targetLang == "" {
+	if !strings.EqualFold(sourceLang, "en") || strings.EqualFold(sourceLang, targetLang) || targetLang == "" {
 		return text, nil
 	}
 
@@ -155,11 +155,10 @@ func (ae *AssistantEngine) TranslateMessage(text, sourceLang, targetLang string)
 
 	lower := strings.ToLower(strings.TrimSpace(text))
 	if langMap, ok := translations[lower]; ok {
-		if val, exists := langMap[targetLang]; exists {
+		if val, exists := langMap[strings.ToLower(targetLang)]; exists {
 			return val, nil
 		}
 	}
 
-	// Fallback translated representation tag for live simulated audio captions
-	return fmt.Sprintf("[%s translation] %s", strings.ToUpper(targetLang), text), nil
+	return text, fmt.Errorf("translation is unavailable for this phrase")
 }

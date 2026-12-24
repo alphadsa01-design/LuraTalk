@@ -9,6 +9,6 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ['/master', '/api/'],
       },
     ],
-    sitemap: 'https://luratalk.vercel.app/sitemap.xml',
+    sitemap: new URL('/sitemap.xml', process.env.APP_ORIGIN || 'http://localhost:3000').href,
   };
 }

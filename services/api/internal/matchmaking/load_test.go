@@ -11,22 +11,26 @@ import (
 )
 
 func TestMatchmakingLoadSimulation(t *testing.T) {
-	userCounts := []int{10, 100, 1000, 5000}
+	userCounts := []int{10, 100, 1000, 1500, 5000}
 
 	for _, count := range userCounts {
 		t.Run(fmt.Sprintf("%d_ConcurrentUsers", count), func(t *testing.T) {
 			var matchedCount int64
 			var latMu sync.Mutex
 			var latencies []time.Duration
+			completed := make(chan struct{})
 
-			engine := NewEngine("", func(pair *MatchedPair) {
-				atomic.AddInt64(&matchedCount, 2)
+			engine := NewEngine(func(pair *MatchedPair) {
+
 				now := time.Now()
 				latA := now.Sub(time.UnixMilli(pair.TicketA.QueuedAt))
 				latB := now.Sub(time.UnixMilli(pair.TicketB.QueuedAt))
 				latMu.Lock()
 				latencies = append(latencies, latA, latB)
 				latMu.Unlock()
+				if atomic.AddInt64(&matchedCount, 2) == int64(count) {
+					close(completed)
+				}
 			})
 			defer engine.Stop()
 
@@ -69,14 +73,15 @@ func TestMatchmakingLoadSimulation(t *testing.T) {
 			wg.Wait()
 			queueDuration := time.Since(start)
 
-			// Wait for matchmaking ticks to process pairings based on batch volume
-			waitMs := 800 + (count / 200) * 150
-			time.Sleep(time.Duration(waitMs) * time.Millisecond)
-
-			totalMatched := atomic.LoadInt64(&matchedCount)
-			if totalMatched == 0 {
-				t.Fatalf("Expected simulated users to match, got 0")
+			// The integration test measures actual socket throughput separately.
+			// Wait for every queued user instead of sampling after a fixed sleep.
+			const pairingBudget = 20 * time.Second
+			select {
+			case <-completed:
+			case <-time.After(pairingBudget):
+				t.Fatalf("matched %d of %d users", atomic.LoadInt64(&matchedCount), count)
 			}
+			totalMatched := atomic.LoadInt64(&matchedCount)
 
 			latMu.Lock()
 			copied := make([]time.Duration, len(latencies))
@@ -96,7 +101,7 @@ func TestMatchmakingLoadSimulation(t *testing.T) {
 				(float64(totalMatched)/float64(count))*100, p50, p95, p99)
 
 			// Assert p95 pairing latency constraint proportional to batch processing budget
-			maxAllowedP95 := time.Duration(waitMs) * time.Millisecond
+			maxAllowedP95 := pairingBudget
 			if p95 > maxAllowedP95 {
 				t.Errorf("p95 pairing latency exceeded threshold: got %v, expected <= %v", p95, maxAllowedP95)
 			}

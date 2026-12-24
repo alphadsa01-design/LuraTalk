@@ -5,7 +5,7 @@ export const metadata: Metadata = {
   description:
     'Match instantly with someone new around the world for a private, anonymous 1-on-1 voice conversation.',
   alternates: {
-    canonical: 'https://luratalk.vercel.app/match',
+    canonical: '/match',
   },
 };
 

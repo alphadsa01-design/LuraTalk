@@ -3,7 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Mic, MicOff, Volume2, VolumeX, Sparkles, ShieldCheck, PhoneOff, Gamepad2 } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { getDicebearAvatarUrl } from '@/stores/useUserStore';
+import { getAvatarUrl } from '@/stores/useUserStore';
 
 interface AudioVisualizerProps {
   isSpeaking: boolean;
@@ -139,7 +139,7 @@ export default function AudioVisualizer({
           >
             <div className="w-full h-full rounded-full bg-surfaceLight flex items-center justify-center overflow-hidden shadow-inner">
               <img
-                src={getDicebearAvatarUrl(peerAvatar || peerName || 'Peer')}
+                src={getAvatarUrl(peerAvatar || peerName || 'Peer')}
                 alt={peerName}
                 className="w-full h-full object-cover"
               />

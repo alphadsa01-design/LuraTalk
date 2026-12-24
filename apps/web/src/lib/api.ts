@@ -3,7 +3,8 @@ export function getApiBase(): string {
   if (typeof window !== 'undefined') {
     const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
     if (!url || (!isLocalhost && (url.includes('localhost') || url.includes('127.0.0.1')))) {
-      url = window.location.origin;
+      url = isLocalhost && process.env.NEXT_PUBLIC_USE_SAME_ORIGIN !== "true"
+        ? `http://${window.location.hostname}:8080` : window.location.origin;
     }
     if (window.location.protocol === 'https:' && url.startsWith('http://') && !url.includes('localhost') && !url.includes('127.0.0.1')) {
       url = url.replace(/^http:\/\//, 'https://');
@@ -32,50 +33,27 @@ export interface UserPreferencesPayload {
   oneQuestionAnswer?: string;
 }
 
-export async function getOrCreateAnonymousSession(deviceFingerprint?: string, retries = 3): Promise<{ token: string; user: any }> {
+let sessionRequest: Promise<{ token: string; user: any }> | null = null;
+
+export function getOrCreateAnonymousSession(deviceFingerprint?: string, retries = 3) {
+  if (!sessionRequest) {
+    sessionRequest = loadAnonymousSession(deviceFingerprint, retries).finally(() => { sessionRequest = null; });
+  }
+  return sessionRequest;
+}
+
+async function loadAnonymousSession(deviceFingerprint?: string, retries = 3): Promise<{ token: string; user: any }> {
   if (typeof window !== 'undefined') {
     const token = localStorage.getItem('luratalk_token') || localStorage.getItem('auravoice_token');
-    // Try to load cached user from Zustand storage for 0ms instant startup
-    const rawStorage = localStorage.getItem('luratalk_user_storage');
-    let cachedUser: any = null;
-    if (rawStorage) {
-      try {
-        const parsed = JSON.parse(rawStorage);
-        if (parsed?.state?.user) {
-          cachedUser = parsed.state.user;
-        }
-      } catch {}
-    }
-
-    if (token && cachedUser) {
-      // Revalidate in background without blocking matchmaking startup
-      fetch(`${API_BASE}/api/v1/users/me`, {
-        headers: { Authorization: `Bearer ${token}` },
-      }).then(async (res) => {
-        if (!res.ok && res.status === 401) {
-          localStorage.removeItem('luratalk_token');
-          localStorage.removeItem('auravoice_token');
-        }
-      }).catch(() => {});
-      return { token, user: cachedUser };
-    }
-
     if (token) {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 1200);
-        const res = await fetch(`${API_BASE}/api/v1/users/me`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        if (res.ok) {
-          const user = await res.json();
-          return { token, user };
-        }
-      } catch {
-        // Fall through to create session
-      }
+      const res = await fetch(`${API_BASE}/api/v1/users/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (res.ok) return { token, user: await res.json() };
+      if (res.status !== 401 && res.status !== 403) throw new Error('Session validation unavailable');
+      localStorage.removeItem('luratalk_token');
+      localStorage.removeItem('auravoice_token');
     }
   }
 
@@ -84,6 +62,7 @@ export async function getOrCreateAnonymousSession(deviceFingerprint?: string, re
     try {
       const res = await fetch(`${API_BASE}/api/v1/auth/anonymous`, {
         method: 'POST',
+        signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ deviceFingerprint: deviceFingerprint || 'web-client' }),
       });

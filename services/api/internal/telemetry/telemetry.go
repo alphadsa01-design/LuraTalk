@@ -21,7 +21,6 @@ const (
 	EventAccountBan        EventType = "ACCOUNT_BAN"
 	EventAdminAction       EventType = "ADMIN_ACTION"
 	EventDBAnomaly         EventType = "DB_ANOMALY"
-	EventRedisAnomaly      EventType = "REDIS_ANOMALY"
 )
 
 // AnomalyThresholds defines limits for alert triggers (events per minute)
@@ -29,8 +28,6 @@ var AnomalyThresholds = map[EventType]int64{
 	EventAuthFailure:       20,  // >20 auth failures/min
 	EventTokenFailure:      30,  // >30 token failures/min
 	EventSuspiciousSession: 5,   // >5 suspicious sessions/min
-	EventWSConnect:         200, // >200 WS connects/min
-	EventMatchQueue:        150, // >150 match requests/min
 	EventUserReport:        15,  // >15 abuse reports/min
 	EventMediaUpload:       50,  // >50 uploads/min
 	EventAIUsage:           100, // >100 AI queries/min
@@ -38,7 +35,6 @@ var AnomalyThresholds = map[EventType]int64{
 	EventAccountBan:        10,  // >10 bans/min
 	EventAdminAction:       30,  // >30 admin calls/min
 	EventDBAnomaly:         5,   // >5 slow queries/min
-	EventRedisAnomaly:      5,   // >5 redis connection errors/min
 }
 
 type SystemLogEntry struct {
@@ -53,10 +49,16 @@ type SystemLogEntry struct {
 // SecurityMonitor provides thread-safe real-time telemetry and anomaly detection
 type SecurityMonitor struct {
 	mu           sync.RWMutex
-	eventWindows map[EventType][]time.Time
+	eventWindows map[EventType]*[60]eventBucket
+	lastAlert    map[EventType]time.Time
 	alertHistory []SecurityAlert
 	systemLogs   []SystemLogEntry
 	logCounter   int64
+}
+
+type eventBucket struct {
+	second int64
+	count  int
 }
 
 type SecurityAlert struct {
@@ -76,12 +78,11 @@ func init() {
 
 func NewSecurityMonitor() *SecurityMonitor {
 	sm := &SecurityMonitor{
-		eventWindows: make(map[EventType][]time.Time),
+		eventWindows: make(map[EventType]*[60]eventBucket),
+		lastAlert:    make(map[EventType]time.Time),
 		alertHistory: make([]SecurityAlert, 0),
 		systemLogs:   make([]SystemLogEntry, 0),
 	}
-	// Start periodic cleanup of stale event windows
-	go sm.cleanupLoop()
 	return sm
 }
 
@@ -100,10 +101,11 @@ func (sm *SecurityMonitor) RecordSystemLog(logType, text, level string) {
 		Timestamp: time.Now(),
 	}
 
-	sm.systemLogs = append([]SystemLogEntry{entry}, sm.systemLogs...)
-	if len(sm.systemLogs) > 100 {
-		sm.systemLogs = sm.systemLogs[:100]
+	if len(sm.systemLogs) < 100 {
+		sm.systemLogs = append(sm.systemLogs, SystemLogEntry{})
 	}
+	copy(sm.systemLogs[1:], sm.systemLogs)
+	sm.systemLogs[0] = entry
 }
 
 // GetSystemLogs returns the latest live system event logs
@@ -138,22 +140,25 @@ func (sm *SecurityMonitor) RecordEvent(eventType EventType, metadata ...string) 
 	}
 
 	now := time.Now()
-	sm.eventWindows[eventType] = append(sm.eventWindows[eventType], now)
-
-	// Prune timestamps older than 1 minute
-	cutoff := now.Add(-1 * time.Minute)
-	valid := sm.eventWindows[eventType][:0]
-	for _, t := range sm.eventWindows[eventType] {
-		if t.After(cutoff) {
-			valid = append(valid, t)
-		}
+	buckets := sm.eventWindows[eventType]
+	if buckets == nil {
+		buckets = new([60]eventBucket)
+		sm.eventWindows[eventType] = buckets
 	}
-	sm.eventWindows[eventType] = valid
+	second := now.Unix()
+	bucket := &buckets[second%int64(len(buckets))]
+	if bucket.second != second {
+		*bucket = eventBucket{second: second}
+	}
+	bucket.count++
 
-	// Check if rate exceeds anomaly threshold
-	count := len(valid)
 	threshold, hasThreshold := AnomalyThresholds[eventType]
-	if hasThreshold && int64(count) > threshold {
+	if !hasThreshold || now.Sub(sm.lastAlert[eventType]) < time.Minute {
+		return
+	}
+	count := countEvents(buckets, second)
+	if int64(count) > threshold {
+		sm.lastAlert[eventType] = now
 		alert := SecurityAlert{
 			Timestamp: now,
 			EventType: eventType,
@@ -177,18 +182,10 @@ func (sm *SecurityMonitor) GetMetrics() (map[string]int, []SecurityAlert) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 
-	now := time.Now()
-	cutoff := now.Add(-1 * time.Minute)
-	rates := make(map[string]int)
-
-	for et, times := range sm.eventWindows {
-		count := 0
-		for _, t := range times {
-			if t.After(cutoff) {
-				count++
-			}
-		}
-		rates[string(et)] = count
+	now := time.Now().Unix()
+	rates := make(map[string]int, len(sm.eventWindows))
+	for eventType, buckets := range sm.eventWindows {
+		rates[string(eventType)] = countEvents(buckets, now)
 	}
 
 	alertsCopy := make([]SecurityAlert, len(sm.alertHistory))
@@ -197,21 +194,12 @@ func (sm *SecurityMonitor) GetMetrics() (map[string]int, []SecurityAlert) {
 	return rates, alertsCopy
 }
 
-func (sm *SecurityMonitor) cleanupLoop() {
-	ticker := time.NewTicker(30 * time.Second)
-	for range ticker.C {
-		sm.mu.Lock()
-		now := time.Now()
-		cutoff := now.Add(-1 * time.Minute)
-		for et, times := range sm.eventWindows {
-			valid := times[:0]
-			for _, t := range times {
-				if t.After(cutoff) {
-					valid = append(valid, t)
-				}
-			}
-			sm.eventWindows[et] = valid
+func countEvents(buckets *[60]eventBucket, now int64) int {
+	total := 0
+	for _, bucket := range buckets {
+		if bucket.second <= now && bucket.second > now-int64(len(buckets)) {
+			total += bucket.count
 		}
-		sm.mu.Unlock()
 	}
+	return total
 }
