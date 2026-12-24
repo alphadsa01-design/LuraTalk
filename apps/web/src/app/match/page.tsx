@@ -27,7 +27,8 @@ import {
 } from 'lucide-react';
 import { useUserStore, getAvatarUrl, AVATAR_PRESETS } from '@/stores/useUserStore';
 import { useCallStore } from '@/stores/useCallStore';
-import { useGameStore } from '@/stores/useGameStore';
+import { offerRematchForEndedCall } from '@/stores/useRematchStore';
+import { useGameStore, launchGame, type GameType } from '@/stores/useGameStore';
 import { socketClient } from '@/lib/socket';
 import { getOrCreateAnonymousSession } from '@/lib/api';
 import { webrtcEngine } from '@/lib/webrtc';
@@ -40,7 +41,6 @@ import {
 } from '@/lib/storage';
 import AudioVisualizer from '@/components/AudioVisualizer';
 import ScreenShareView from '@/components/ScreenShareView';
-import { getNextCuratedDarkQuestion, getNextCuratedWYRCard } from '@/lib/aiQuestions';
 import AIWidget from '@/components/AIWidget';
 import TranslationBar from '@/components/TranslationBar';
 import GameOverlay from '@/components/GameOverlay';
@@ -48,6 +48,9 @@ import ChatPanel from '@/components/ChatPanel';
 import SafetyModal from '@/components/SafetyModal';
 import AudioSettingsModal from '@/components/AudioSettingsModal';
 import { motion, AnimatePresence } from 'framer-motion';
+
+/** Pause on the "couldn't connect" notice before moving on to someone new. */
+const AUDIO_FAIL_SKIP_MS = 3500;
 
 export default function MatchPage() {
   return (
@@ -102,12 +105,14 @@ function MatchPageContent() {
     messages,
     isPeerTyping,
     icebreakerSuggestion,
+    topic: callTopic,
     liveTranslationCaption,
     isLocalScreenSharing,
     isRemoteScreenSharing,
     localScreenStream,
     remoteScreenStream,
     autoConnectNext,
+    audioLink,
     setAutoConnectNext,
     toggleAutoConnectNext,
     setMatchFound,
@@ -124,7 +129,7 @@ function MatchPageContent() {
     resetCall,
   } = useCallStore();
 
-  const { openGame, updateGameState, closeGame, resetGame } = useGameStore();
+  const { updateGameState, resetGame } = useGameStore();
 
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [isSafetyOpen, setIsSafetyOpen] = useState(false);
@@ -133,6 +138,12 @@ function MatchPageContent() {
   const [screenShareToast, setScreenShareToast] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [micPermissionDenied, setMicPermissionDenied] = useState(false);
+
+  const audioFailedRef = useRef<() => void>(() => {});
+  const audioRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (audioRetryTimerRef.current) clearTimeout(audioRetryTimerRef.current);
+  }, []);
 
   const updateFriendRequested = (val: boolean) => {
     friendRequestedRef.current = val;
@@ -236,7 +247,8 @@ function MatchPageContent() {
 
     const recordCallToLocalStorage = () => {
       const state = useCallStore.getState();
-      if (state.peer?.accountId) {
+      offerRematchForEndedCall(state.peer, state.roomName, state.callDuration || 0, friendRequestedRef.current);
+    if (state.peer?.accountId) {
         saveLocalCallHistoryItem({
           id: state.matchId || `call_${Date.now()}`,
           conversationId: state.matchId || `call_${Date.now()}`,
@@ -260,6 +272,7 @@ function MatchPageContent() {
 
     const triggerAutoNextMatch = () => {
       recordCallToLocalStorage();
+      // Searching again: keep the mic warm so the next match connects instantly
       webrtcEngine.cleanup();
       sounds.playEndCall();
       updateFriendRequested(false);
@@ -276,6 +289,7 @@ function MatchPageContent() {
         countryPreference,
         preferredCountry,
         oneQuestionAnswer,
+        topic: useUserStore.getState().topicOptInId || undefined,
       });
     };
 
@@ -305,6 +319,7 @@ function MatchPageContent() {
               setConnectionError(err.message || 'Could not connect audio.');
             }
           },
+          onConnectFailed: () => audioFailedRef.current(),
         });
       }
     });
@@ -471,11 +486,50 @@ function MatchPageContent() {
       countryPreference,
       preferredCountry,
       oneQuestionAnswer,
+      topic: useUserStore.getState().topicOptInId || undefined,
     });
+  };
+
+  // Back into the queue without treating the failed attempt as a real call
+  // (no history entry, no "Talk again?" prompt).
+  const requeueAfterFailedAudio = () => {
+    if (audioRetryTimerRef.current) {
+      clearTimeout(audioRetryTimerRef.current);
+      audioRetryTimerRef.current = null;
+    }
+    webrtcEngine.cleanup();
+    updateFriendRequested(false);
+    resetGame();
+    resetCall();
+    setStatus('searching');
+    socketClient.nextMatch(useCallStore.getState().mode || mode, {
+      nativeLanguage,
+      targetLanguages,
+      interests,
+      mood,
+      intention,
+      countryPreference,
+      oneQuestionAnswer,
+      topic: useUserStore.getState().topicOptInId || undefined,
+    });
+  };
+
+  // Audio never connected (usually a network that blocks calls). For random
+  // matches, move on to someone else after a short notice.
+  audioFailedRef.current = () => {
+    const st = useCallStore.getState();
+    if (st.status !== 'matched' || st.roomName?.startsWith('direct_') || !st.autoConnectNext) return;
+    if (audioRetryTimerRef.current) clearTimeout(audioRetryTimerRef.current);
+    audioRetryTimerRef.current = setTimeout(() => {
+      audioRetryTimerRef.current = null;
+      const now = useCallStore.getState();
+      if (now.status === 'matched' && now.audioLink === 'failed') requeueAfterFailedAudio();
+    }, AUDIO_FAIL_SKIP_MS);
   };
 
   const handleNextMatch = () => {
     const state = useCallStore.getState();
+    offerRematchForEndedCall(state.peer, state.roomName, state.callDuration || 0, friendRequestedRef.current);
     if (state.peer?.accountId) {
       saveLocalCallHistoryItem({
         id: state.matchId || `call_${Date.now()}`,
@@ -511,11 +565,13 @@ function MatchPageContent() {
       countryPreference,
       preferredCountry,
       oneQuestionAnswer,
+      topic: useUserStore.getState().topicOptInId || undefined,
     });
   };
 
   const handleLeaveCall = () => {
     const state = useCallStore.getState();
+    offerRematchForEndedCall(state.peer, state.roomName, state.callDuration || 0, friendRequestedRef.current);
     if (state.peer?.accountId) {
       saveLocalCallHistoryItem({
         id: state.matchId || `call_${Date.now()}`,
@@ -705,11 +761,24 @@ function MatchPageContent() {
           <span className="h-3.5 w-px bg-white/10" />
 
           {status === 'matched' ? (
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <div className="flex items-center gap-2" aria-live="polite">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  audioLink === 'connected' || audioLink === 'idle'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : audioLink === 'failed'
+                      ? 'bg-rose-400'
+                      : 'bg-amber-400 animate-pulse'
+                }`}
+              />
               <span className="text-xs font-mono font-bold text-white tracking-wider">
                 {formatDuration(callDuration)}
               </span>
+              {(audioLink === 'connecting' || audioLink === 'reconnecting') && (
+                <span className="text-xs font-medium text-amber-300">
+                  {audioLink === 'connecting' ? 'Connecting audio…' : 'Reconnecting…'}
+                </span>
+              )}
             </div>
           ) : (
             <div className="flex items-center gap-2">
@@ -748,6 +817,40 @@ function MatchPageContent() {
           </button>
         </div>
       </div>
+
+      {/* Audio could not connect: explain it and offer a way out */}
+      {status === 'matched' && audioLink === 'failed' && !micPermissionDenied && (
+        <div
+          role="alert"
+          className="mb-4 sm:mb-6 p-4 rounded-2xl bg-rose-500/10 border border-rose-500/40 text-left flex flex-col sm:flex-row sm:items-center gap-3"
+        >
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-bold text-white">Couldn&rsquo;t connect your voices</p>
+            <p className="text-xs text-neutral-300 mt-0.5 leading-snug">
+              {useCallStore.getState().roomName?.startsWith('direct_')
+                ? 'One of your networks is blocking the call. Try switching between Wi-Fi and mobile data, then call again.'
+                : autoConnectNext
+                  ? 'One of your networks is blocking the call. Finding you someone new…'
+                  : 'One of your networks is blocking the call. Try someone else, or switch between Wi-Fi and mobile data.'}
+            </p>
+          </div>
+          {useCallStore.getState().roomName?.startsWith('direct_') ? (
+            <button
+              onClick={handleLeaveCall}
+              className="shrink-0 min-h-[44px] px-4 rounded-xl bg-white text-black text-sm font-bold hover:bg-neutral-200 transition-colors"
+            >
+              End call
+            </button>
+          ) : (
+            <button
+              onClick={requeueAfterFailedAudio}
+              className="shrink-0 min-h-[44px] px-4 rounded-xl bg-white text-black text-sm font-bold hover:bg-neutral-200 transition-colors"
+            >
+              Find someone new
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Center Stage */}
       <div className="my-auto w-full">
@@ -923,6 +1026,17 @@ function MatchPageContent() {
               />
             )}
 
+            {/* Topic of the day: both people opted in */}
+            {callTopic && (
+              <div className="glass-panel px-4 py-3 rounded-2xl border border-white/15 text-xs">
+                <div className="flex items-center gap-2 text-white font-semibold">
+                  <span aria-hidden="true">{callTopic.emoji}</span>
+                  <span>Today&rsquo;s topic: {callTopic.title}</span>
+                </div>
+                <p className="mt-1 text-neutral-300">{callTopic.prompt}</p>
+              </div>
+            )}
+
             {/* AI Icebreaker Card (Clean, Unobtrusive, Single-Line Strip) */}
             {icebreakerSuggestion && (
               <div className="glass-panel px-4 py-2.5 rounded-2xl border border-white/15 flex items-center justify-between gap-3 text-xs">
@@ -1055,7 +1169,8 @@ function MatchPageContent() {
                 ? 'bg-transparent text-white border-2 border-white scale-105'
                 : 'bg-transparent hover:bg-white/10 text-neutral-200 border border-white/20 hover:border-white/40'
             }`}
-            title="Play In-Call Mini-Games (Tic-Tac-Toe, Would You Rather, Dark Truths)"
+            title="Play games together"
+            aria-label="Play games together"
           >
             <Gamepad2 className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
@@ -1119,7 +1234,7 @@ function MatchPageContent() {
           </p>
           {[
             { id: 'tictactoe', name: 'Tic-Tac-Toe (Turn by Turn)', icon: Gamepad2 },
-            { id: 'dark_questions', name: 'Dark & Deep Truths', icon: Flame },
+            { id: 'dark_questions', name: 'Deep Questions', icon: Flame },
             { id: 'would_you_rather', name: 'Would You Rather', icon: Sparkles },
           ].map((game) => {
             const GameIcon = game.icon;
@@ -1127,18 +1242,7 @@ function MatchPageContent() {
               <button
                 key={game.id}
                 onClick={() => {
-                  let initialData: Record<string, any> = {};
-                  if (game.id === 'dark_questions') {
-                    const q = getNextCuratedDarkQuestion();
-                    initialData = { question: q };
-                    useGameStore.setState({ customData: { question: q, reactions: {} } });
-                  } else if (game.id === 'would_you_rather') {
-                    const c = getNextCuratedWYRCard();
-                    initialData = { card: c };
-                    useGameStore.setState({ customData: { card: c, votes: {} } });
-                  }
-                  socketClient.sendGameAction('start', game.id, initialData);
-                  openGame(game.id as any);
+                  launchGame(game.id as GameType, (a, t, d) => socketClient.sendGameAction(a, t, d));
                   setIsGameMenuOpen(false);
                 }}
                 className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-white/10 text-xs font-semibold text-white transition-colors"

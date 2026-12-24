@@ -35,6 +35,7 @@ type UserPreferences struct {
 	EnableAiAssistant         bool     `json:"enableAiAssistant"`
 	EnableLiveTranslation     bool     `json:"enableLiveTranslation"`
 	TargetTranslationLanguage string   `json:"targetTranslationLanguage,omitempty"`
+	Topic                     string   `json:"topic,omitempty"` // opted-in topic of the day (validated server-side)
 }
 
 type MatchTicket struct {
@@ -436,6 +437,8 @@ func (e *MatchmakingEngine) score(a, b *MatchTicket, collectInterests bool) (flo
 	}
 
 	// Hard constraint 2: Block list
+	// Read everything shared under the lock: the inner recentMatches maps are mutated
+	// concurrently by runMatchTick and cleanupLoop, so they must not escape the lock.
 	e.mu.RLock()
 	isBlocked := e.isBlockedLocked(a.UserID, b.UserID)
 	lastMatch := e.recentMatches[a.UserID][b.UserID]
@@ -512,6 +515,12 @@ func (e *MatchmakingEngine) score(a, b *MatchTicket, collectInterests bool) (flo
 		} else {
 			score += 5.0
 		}
+	}
+
+	// 4b. Topic of the day: strong (but soft) preference so opted-in users find each other
+	// without anyone being stuck in the queue waiting for a topic match
+	if a.Preferences.Topic != "" && a.Preferences.Topic == b.Preferences.Topic {
+		score += 25.0
 	}
 
 	// 5. Trust Score Normalization (+5 to +10 pts)

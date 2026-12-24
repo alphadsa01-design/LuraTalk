@@ -182,6 +182,10 @@ class AuraSocketClient {
     this.send('safety:report', { reportedUserId, reason, description });
   }
 
+  public voteRematch(peerId: string, liked: boolean) {
+    this.send('rematch:vote', { peerId, liked });
+  }
+
   public disconnect() {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;

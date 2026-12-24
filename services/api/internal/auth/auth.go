@@ -17,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -46,11 +47,9 @@ func GenerateRandomUsername() string {
 }
 
 func CreateAnonymousSession(cfg *config.Config, deviceFingerprint, ipHash string) (*AuthResponse, error) {
-	username := GenerateRandomUsername()
 	user := models.User{
 		ID:              uuid.New(),
 		IsAnonymous:     true,
-		Username:        username,
 		AvatarID:        fmt.Sprintf("aura_%d", time.Now().UnixNano()%12+1),
 		NativeLanguage:  "en",
 		TargetLanguages: models.StringArray{"en"},
@@ -60,10 +59,6 @@ func CreateAnonymousSession(cfg *config.Config, deviceFingerprint, ipHash string
 		TrustScore:      100,
 		CreatedAt:       time.Now().UTC(),
 		UpdatedAt:       time.Now().UTC(),
-	}
-
-	if err := database.DB.Create(&user).Error; err != nil {
-		return nil, err
 	}
 
 	rawBytes := make([]byte, 32)
@@ -81,11 +76,18 @@ func CreateAnonymousSession(cfg *config.Config, deviceFingerprint, ipHash string
 		CreatedAt:         time.Now().UTC(),
 	}
 
-	if err := database.DB.Create(&session).Error; err != nil {
-		return nil, err
-	}
-
-	jwtToken, err := GenerateJWT(cfg, user.ID.String(), user.Username, true, expiresAt)
+	var jwtToken string
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := insertAnonymousUser(tx, &user, GenerateRandomUsername); err != nil {
+			return err
+		}
+		if err := tx.Create(&session).Error; err != nil {
+			return err
+		}
+		var err error
+		jwtToken, err = GenerateJWT(cfg, user.ID.String(), user.Username, true, expiresAt)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +98,25 @@ func CreateAnonymousSession(cfg *config.Config, deviceFingerprint, ipHash string
 		User:         user,
 		ExpiresAt:    expiresAt,
 	}, nil
+}
+
+// The unique index arbitrates concurrent signups, including from other
+// instances. DO NOTHING leaves the transaction usable after a name collision.
+func insertAnonymousUser(tx *gorm.DB, user *models.User, nextUsername func() string) error {
+	for range 12 {
+		user.Username = nextUsername()
+		result := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "username"}},
+			DoNothing: true,
+		}).Create(user)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 1 {
+			return nil
+		}
+	}
+	return errors.New("could not reserve a unique anonymous username")
 }
 
 func GenerateJWT(cfg *config.Config, userID, username string, isAnonymous bool, expiresAt time.Time) (string, error) {
@@ -152,6 +173,14 @@ func UpgradeAnonymousUser(cfg *config.Config, userID uuid.UUID, email, newUserna
 	var existing models.User
 	if err := database.DB.Where("email = ? AND id != ?", email, userID).First(&existing).Error; err == nil {
 		return nil, errors.New("email is already in use by another account")
+	}
+
+	// Username must stay unique (case-insensitive), same rule as profile updates
+	if newUsername != "" && !strings.EqualFold(newUsername, user.Username) {
+		var taken models.User
+		if err := database.DB.Where("LOWER(username) = LOWER(?) AND id != ?", newUsername, userID).First(&taken).Error; err == nil {
+			return nil, errors.New("username is already taken by another account")
+		}
 	}
 
 	user.Email = &email

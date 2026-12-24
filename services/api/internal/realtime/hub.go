@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"airtak/services/api/internal/ai"
 	"airtak/services/api/internal/auth"
@@ -19,6 +20,7 @@ import (
 	"airtak/services/api/internal/models"
 	"airtak/services/api/internal/moderation"
 	"airtak/services/api/internal/telemetry"
+	"airtak/services/api/internal/topics"
 	"airtak/services/api/internal/trust"
 
 	"github.com/google/uuid"
@@ -38,6 +40,8 @@ type Hub struct {
 	Clients         map[string]*Client            // userID -> *Client
 	Rooms           map[string]map[string]*Client // roomName -> userID -> *Client
 	PendingInvites  map[string]*DirectCallInvite  // callID -> *DirectCallInvite
+	RematchPairs    map[string]time.Time
+	RematchVotes    map[string]map[string]bool
 	Register        chan *Client
 	Unregister      chan *Client
 	Broadcast       chan []byte
@@ -66,6 +70,8 @@ func NewHub(
 		Clients:         make(map[string]*Client),
 		Rooms:           make(map[string]map[string]*Client),
 		PendingInvites:  make(map[string]*DirectCallInvite),
+		RematchPairs:    make(map[string]time.Time),
+		RematchVotes:    make(map[string]map[string]bool),
 		Register:        make(chan *Client),
 		Unregister:      make(chan *Client),
 		Broadcast:       make(chan []byte),
@@ -89,8 +95,9 @@ func (h *Hub) Run() {
 		select {
 		case <-h.done:
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
 			h.mu.Lock()
+			h.pruneRematchesLocked(now)
 			for id, invite := range h.PendingInvites {
 				if time.Now().After(invite.ExpiresAt) {
 					h.finishInviteLocked(id, "expired")
@@ -279,15 +286,12 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 			}
 			return h.Cfg.IsOriginAllowed(origin)
 		},
-		Subprotocols: []string{"aura-auth"},
 	}
-
-	var respHeader http.Header
 	if selectedSubprotocol != "" {
-		respHeader = http.Header{"Sec-WebSocket-Protocol": []string{selectedSubprotocol}}
+		upgrader.Subprotocols = []string{selectedSubprotocol}
 	}
+	conn, err := upgrader.Upgrade(w, r, nil)
 
-	conn, err := upgrader.Upgrade(w, r, respHeader)
 	if err != nil {
 		log.Printf("WS upgrade error: %v", err)
 		return
@@ -335,6 +339,15 @@ func (h *Hub) HandleMatchFound(pair *matchmaking.MatchedPair) {
 	}
 
 	h.openRoomLocked(pair.RoomName, a, b, pair.TicketA.Mode)
+	if pair.TicketA.Mode != matchmaking.ModeMystery {
+		h.recordRematchPairLocked(a.UserID, b.UserID, pair.MatchedAt)
+	}
+	var sharedTopic *topics.Topic
+	if wanted := pair.TicketA.Preferences.Topic; wanted != "" && wanted == pair.TicketB.Preferences.Topic {
+		if item, ok := topics.ByID(wanted); ok {
+			sharedTopic = &item
+		}
+	}
 	a.profile = matchProfile{pair.TicketA.Username, pair.TicketA.AvatarID, pair.TicketA.CountryCode, pair.TicketA.Preferences.Mood, pair.TicketA.Preferences.Intention, pair.SharedInterests}
 	b.profile = matchProfile{pair.TicketB.Username, pair.TicketB.AvatarID, pair.TicketB.CountryCode, pair.TicketB.Preferences.Mood, pair.TicketB.Preferences.Intention, pair.SharedInterests}
 	h.mu.Unlock()
@@ -347,7 +360,7 @@ func (h *Hub) HandleMatchFound(pair *matchmaking.MatchedPair) {
 		shared, pair.TicketA.Preferences.Intention, pair.TicketA.Preferences.Mood,
 		pair.TicketB.Preferences.Intention, pair.TicketB.Preferences.Mood,
 	)
-	h.publishRoom(pair.RoomName, a, b, pair.TicketA.Mode, iceA, iceB, false)
+	h.publishRoom(pair.RoomName, a, b, pair.TicketA.Mode, iceA, iceB, false, sharedTopic)
 }
 
 func (h *Hub) openRoomLocked(room string, a, b *Client, mode matchmaking.MatchMode) {
@@ -365,7 +378,7 @@ func (h *Hub) openRoomLocked(room string, a, b *Client, mode matchmaking.MatchMo
 	}
 }
 
-func (h *Hub) publishRoom(room string, a, b *Client, mode matchmaking.MatchMode, iceA, iceB string, direct bool) {
+func (h *Hub) publishRoom(room string, a, b *Client, mode matchmaking.MatchMode, iceA, iceB string, direct bool, sharedTopic *topics.Topic) {
 	conversation := models.Conversation{ID: uuid.New(), RoomName: room, Type: "random_" + string(mode), CreatedAt: time.Now().UTC()}
 	if direct {
 		conversation.Type = "direct_voice"
@@ -402,7 +415,7 @@ func (h *Hub) publishRoom(room string, a, b *Client, mode matchmaking.MatchMode,
 			"matchId": conversation.ID, "roomName": room, "mode": mode,
 			"livekitToken": token, "livekitUrl": h.LiveKitTokenGen.GetLiveKitURL(),
 			"isInitiator": i == 0, "peer": entry.peer.publicProfile(), "selfId": entry.client.publicID,
-			"icebreakerSuggestion": entry.ice,
+			"icebreakerSuggestion": entry.ice, "topic": sharedTopic,
 		})
 	}
 	h.mu.RUnlock()
@@ -429,6 +442,9 @@ func (h *Hub) queueClient(client *Client, payload json.RawMessage, event string)
 	if err != nil || user == nil || user.IsBanned {
 		client.SendJSON("queue:status", map[string]string{"status": "error", "message": "Unable to start matchmaking."})
 		return
+	}
+	if !topics.IsToday(request.Preferences.Topic, time.Now()) {
+		request.Preferences.Topic = ""
 	}
 	ticket := matchmaking.MatchTicket{
 		TicketID: uuid.NewString(), UserID: client.UserID, Username: user.Username, AvatarID: user.AvatarID,
@@ -493,6 +509,7 @@ func (h *Hub) directResponse(client *Client, payload json.RawMessage, event stri
 	var request struct {
 		CallID       string `json:"callId"`
 		TargetUserID string `json:"targetUserId"`
+		CallerID     string `json:"callerId"`
 	}
 	if json.Unmarshal(payload, &request) != nil {
 		return
@@ -502,10 +519,11 @@ func (h *Hub) directResponse(client *Client, payload json.RawMessage, event stri
 		h.mu.Unlock()
 		return
 	}
-	if request.CallID == "" && event == "direct:call_cancel" {
+	if request.CallID == "" {
 		// Cancel can race with receipt of the outgoing ringing event.
 		for id, invite := range h.PendingInvites {
-			if invite.CallerID == client.UserID && invite.CalleeID == request.TargetUserID {
+			if (event == "direct:call_cancel" && invite.CallerID == client.UserID && invite.CalleeID == request.TargetUserID) ||
+				(event == "direct:call_reject" && invite.CalleeID == client.UserID && invite.CallerID == request.CallerID) {
 				request.CallID = id
 				break
 			}
@@ -543,7 +561,7 @@ func (h *Hub) directResponse(client *Client, payload json.RawMessage, event stri
 		delete(h.PendingInvites, invite.CallID)
 		h.openRoomLocked(invite.RoomName, caller, client, matchmaking.ModeVoice)
 		h.mu.Unlock()
-		h.publishRoom(invite.RoomName, caller, client, matchmaking.ModeVoice, "", "", true)
+		h.publishRoom(invite.RoomName, caller, client, matchmaking.ModeVoice, "", "", true, nil)
 		return
 	}
 	h.mu.Unlock()
@@ -638,8 +656,8 @@ func (h *Hub) HandleClientMessage(client *Client, msg WSMessage) {
 		if cleanContent == "" {
 			return
 		}
-		if len(cleanContent) > 1000 {
-			cleanContent = cleanContent[:1000]
+		if utf8.RuneCountInString(cleanContent) > 1000 {
+			cleanContent = string([]rune(cleanContent)[:1000])
 		}
 
 		// Rate limiting check
@@ -679,6 +697,8 @@ func (h *Hub) HandleClientMessage(client *Client, msg WSMessage) {
 
 		h.broadcastToRoomExcept(room, client.UserID, "chat:message", chatMsg)
 
+	case "rematch:vote":
+		h.handleRematchVote(client, msg.Payload)
 	case "chat:typing":
 		if room != "" {
 			h.broadcastToRoomExcept(room, client.UserID, "chat:typing", map[string]interface{}{
@@ -704,8 +724,15 @@ func (h *Hub) HandleClientMessage(client *Client, msg WSMessage) {
 		}
 		client.MysteryLevel++
 		revealed := client.publicProfile()
-		h.mu.Unlock()
 		if revealed.MysteryLevel == 3 {
+			for _, member := range h.Rooms[room] {
+				if member != client && member.MysteryLevel == 3 {
+					h.recordRematchPairLocked(client.UserID, member.UserID, time.Now())
+				}
+			}
+		}
+		h.mu.Unlock()
+		if revealed.MysteryLevel == 3 && database.DB != nil {
 			database.DB.Model(&models.ConversationParticipant{}).
 				Where("user_id = ? AND conversation_id IN (?)", client.UserID, database.DB.Model(&models.Conversation{}).Select("id").Where("room_name = ?", room)).
 				Update("profile_revealed_at", time.Now().UTC())

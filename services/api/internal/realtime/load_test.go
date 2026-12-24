@@ -90,12 +90,17 @@ func TestRealtime1500Connections(t *testing.T) {
 				HandshakeTimeout: 15 * time.Second,
 				Subprotocols:     []string{"aura-auth", token},
 			}
-			conn, _, err := dialer.Dial(wsURL, nil)
+			conn, response, err := dialer.Dial(wsURL, nil)
 			if err != nil {
 				errs <- err
 				return
 			}
 			connections[i] = conn
+			protocols := response.Header.Values("Sec-WebSocket-Protocol")
+			if len(protocols) != 1 || protocols[0] != "aura-auth" {
+				errs <- fmt.Errorf("connection %d returned %d subprotocol headers", i, len(protocols))
+				return
+			}
 			var msg WSMessage
 			conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 			if err := conn.ReadJSON(&msg); err != nil || msg.Type != "system:connected" {

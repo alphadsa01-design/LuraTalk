@@ -56,18 +56,12 @@ export default function ScreenShareView({
       video.play().catch(() => {});
 
       const tracks = stream.getVideoTracks();
-      tracks.forEach((track) => {
-        track.onunmute = () => {
-          if (video.srcObject !== stream) {
-            video.srcObject = stream;
-          }
-          video.play().catch(() => {});
-          handleReady();
-        };
-        track.onended = () => {
-          onStopShare?.();
-        };
-      });
+      const resumeVideo = () => {
+        if (video.srcObject !== stream) video.srcObject = stream;
+        video.play().catch(() => {});
+        handleReady();
+      };
+      tracks.forEach((track) => track.addEventListener('unmute', resumeVideo));
 
       // Mobile WebKit active retry loop to unfreeze initial black frame
       const retryInterval = setInterval(() => {
@@ -86,6 +80,7 @@ export default function ScreenShareView({
 
       return () => {
         clearInterval(retryInterval);
+        tracks.forEach((track) => track.removeEventListener('unmute', resumeVideo));
         window.removeEventListener('touchstart', unlockOnUserTouch);
         window.removeEventListener('click', unlockOnUserTouch);
         video.onloadedmetadata = null;
@@ -95,7 +90,7 @@ export default function ScreenShareView({
         video.onresize = null;
       };
     }
-  }, [stream, onStopShare]);
+  }, [stream]);
 
   useEffect(() => {
     const handleFullscreenChange = () => {

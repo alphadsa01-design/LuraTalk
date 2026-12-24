@@ -3,6 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Mic, MicOff, Volume2, VolumeX, Sparkles, ShieldCheck, PhoneOff, Gamepad2 } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { useCallStore } from '@/stores/useCallStore';
 import { getAvatarUrl } from '@/stores/useUserStore';
 
 interface AudioVisualizerProps {
@@ -27,6 +28,7 @@ export default function AudioVisualizer({
   onOpenGames,
 }: AudioVisualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioLink = useCallStore((s) => s.audioLink);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -171,6 +173,12 @@ export default function AudioVisualizer({
             <span className="text-emerald-400 font-medium animate-pulse">Speaking...</span>
           ) : isSpeaking ? (
             <span className="text-purple-300 font-medium">Listening to you</span>
+          ) : audioLink === 'connecting' ? (
+            <span className="text-amber-300">Connecting audio…</span>
+          ) : audioLink === 'reconnecting' ? (
+            <span className="text-amber-300">Reconnecting…</span>
+          ) : audioLink === 'failed' ? (
+            <span className="text-rose-300">Couldn&rsquo;t connect</span>
           ) : (
             <span className="text-neutral-400">Connected</span>
           )}

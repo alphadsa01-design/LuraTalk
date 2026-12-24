@@ -3,6 +3,7 @@
 import React from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallStore } from '@/stores/useCallStore';
+import { offerRematchForEndedCall } from '@/stores/useRematchStore';
 import { webrtcEngine } from '@/lib/webrtc';
 import { socketClient } from '@/lib/socket';
 import {
@@ -42,6 +43,8 @@ export default function FloatingCallOverlay() {
     const handlePeerDisconnect = (data: { roomName?: string }) => {
       if (!isMatchPage && useCallStore.getState().status === 'matched' &&
         (!data.roomName || useCallStore.getState().roomName === data.roomName)) {
+        const { peer, roomName, callDuration } = useCallStore.getState();
+        offerRematchForEndedCall(peer, roomName, callDuration, false);
         webrtcEngine.cleanup();
         resetCall();
         useCallStore.getState().setStatus('idle');
@@ -66,6 +69,8 @@ export default function FloatingCallOverlay() {
   };
 
   const handleEndCall = () => {
+    const { peer, roomName, callDuration } = useCallStore.getState();
+    offerRematchForEndedCall(peer, roomName, callDuration || 0, false);
     webrtcEngine.cleanup();
     socketClient.send('call:end', { roomName: useCallStore.getState().roomName });
     socketClient.leaveQueue();

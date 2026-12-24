@@ -55,6 +55,8 @@ AIRTAK_LOAD_TEST=1 go -C services/api test -race -run '^TestRealtime1500Connecti
 
 The last test opens 1,500 authenticated WebSockets, waits for 750 distinct matches, and verifies their database rows. It binds a loopback listener and uses a temporary SQLite database by default. Set `AIRTAK_TEST_DATABASE_URL` to point it at a disposable PostgreSQL database. The test covers connections and matchmaking. Media capacity depends on the host’s bandwidth, CPU, and number of simultaneous screen shares.
 
+The [media integration tests](tests/media/README.md) cover two-browser microphone and display capture, plus a larger WebRTC transport workload.
+
 Run one Go signaling instance per deployment. Its worker pool bounds match persistence concurrency, and the match queue, room membership, and invitations live in that instance. The media server is separate from signaling. Multiple interchangeable signaling replicas would require shared presence and routing state.
 
 ## Repository guide

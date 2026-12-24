@@ -133,6 +133,7 @@ func main() {
 		// Public routes
 		api.Post("/auth/anonymous", h.CreateAnonymousSession)
 		api.Get("/stats/online", h.GetPublicStats)
+		api.Get("/topics/today", h.GetTodayTopic)
 		api.Get("/rooms", h.GetRooms)
 		api.Get("/media/{id}", uploadService.ServeMedia)
 
@@ -142,6 +143,7 @@ func main() {
 
 			protected.Post("/auth/upgrade", h.UpgradeAccount)
 			protected.Get("/users/me", h.GetMe)
+			protected.Get("/rtc/ice-servers", h.GetICEServers)
 			protected.Put("/users/me/preferences", h.UpdatePreferences)
 
 			protected.Post("/rooms", h.CreateRoom)
