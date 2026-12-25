@@ -1,0 +1,23 @@
+{
+	admin off
+	auto_https off
+	servers {
+		trusted_proxies static {$INGRESS_PROXY_CIDRS:127.0.0.1/32}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+:{$PORT:10000} {
+	encode zstd gzip
+
+	@api path /health /ws /api/v1/*
+	handle @api {
+		reverse_proxy 127.0.0.1:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}

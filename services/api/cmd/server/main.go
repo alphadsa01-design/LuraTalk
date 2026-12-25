@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -185,7 +186,7 @@ func main() {
 	r.Route("/v1", registerAPIRoutes)
 
 	server := &http.Server{
-		Addr:         ":" + cfg.Port,
+		Addr:         net.JoinHostPort(os.Getenv("API_BIND_HOST"), cfg.Port),
 		Handler:      r,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,

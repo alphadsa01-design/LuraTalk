@@ -41,6 +41,10 @@ Allow TCP ports 80 and 443 for HTTPS, plus TCP 7881 and UDP 7882–7889 for Live
 
 Before updating an existing install, back up the database and upload volume. Startup adds per-user history visibility fields to the existing schema. Entries removed by the old destructive delete cannot be restored from the migration.
 
+## Deploy the app on Render
+
+The [Render setup](infra/render/README.md) packages the app, API, and WebSocket gateway as one Render service. Use a publicly reachable LiveKit host for media.
+
 ## Checks and capacity
 
 ```sh
